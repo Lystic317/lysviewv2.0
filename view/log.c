@@ -14,7 +14,7 @@ static u32 put_at, got_at, lost, written;
 static volatile u32 on_disk;                           /* up to where of put_at */
 static wchar_t file[340];
 static HANDLE out = INVALID_HANDLE_VALUE;
-static int started;
+static int started, run;
 static HANDLE wake;
 
 void log_line(int level, const char *f, ...)
@@ -86,6 +86,56 @@ static DWORD log_thread(void *unused)
   return 0;
 }
 
+/* The logs, also to a USB stick on which somebody has made the folder "Lysview-logs": nothing goes to any other stick. A thread of its own,
+ * as a stick may be slow. Of this run's log only what is new is added; `whole`: the file is written anew. */
+static void to_stick(const wchar_t *stick, const wchar_t *from, int whole)
+{
+  static BYTE piece[16384];
+  wchar_t path[340];
+  DWORD n, put;
+  wsprintfW(path, L"\\%s\\Lysview-logs\\%s", stick, from + ihu_wcslen(g_out) + 1);
+  HANDLE a = CreateFileW(from, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+  if (a == INVALID_HANDLE_VALUE) return;
+  HANDLE b = CreateFileW(path, GENERIC_WRITE, 0, 0, whole ? CREATE_ALWAYS : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+  if (b != INVALID_HANDLE_VALUE) {
+    SetFilePointer(a, (LONG)SetFilePointer(b, 0, 0, 2), 0, 0);
+    while (ReadFile(a, piece, sizeof piece, &n, 0) && n && WriteFile(b, piece, n, &put, 0) && put == n) ;
+    FlushFileBuffers(b);
+    CloseHandle(b);
+  }
+  CloseHandle(a);
+}
+
+static void logs_to_stick(const wchar_t *stick)
+{
+  static wchar_t last[64];                             /* the stick that has the older ones already */
+  wchar_t path[340];
+  int same = 1;
+  wsprintfW(path, L"\\%s\\Lysview-logs", stick);
+  if (GetFileAttributesW(path) == 0xFFFFFFFFu) return;
+  for (int i = 0; i < 63 && (same = last[i] == stick[i]) && stick[i]; i++) ;
+  if (!same) {
+    for (int i = 0; i < 63 && (last[i] = stick[i]); i++) ;
+    for (int i = 1; i <= RUNS; i++) { wsprintfW(path, L"%s\\view-%04d.log", g_out, run - i); if (run > i) to_stick(stick, path, 1); }
+  }
+  to_stick(stick, file, !same);
+}
+
+static DWORD stick_thread(void *unused)
+{
+  static WIN32_FIND_DATAW r;
+  (void)unused;
+  touch_stack(4);
+  for (;;) {
+    Sleep(10000);
+    HANDLE h = FindFirstFileW(L"\\UH*", &r);
+    if (h == INVALID_HANDLE_VALUE) continue;
+    do if (r.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) logs_to_stick(r.cFileName); while (FindNextFileW(h, &r));
+    FindClose(h);
+  }
+  return 0;
+}
+
 static int number_of(const wchar_t *name)              /* "view-0012.log" -> 12, anything else -1 */
 {
   int n = 0;
@@ -116,7 +166,7 @@ void log_start(void)
     } while (FindNextFileW(h, &r));
     FindClose(h);
   }
-  last = last % 9999 + 1;
+  run = last = last % 9999 + 1;
   wsprintfW(file, L"%s\\view-%04d.log", g_out, last);
   out = CreateFileW(file, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
   started = mem != 0;
@@ -129,7 +179,7 @@ void log_start(void)
   GetLocalTime(t);
   LOG("[log] run %d, %04d-%02d-%02d %02d:%02d:%02d by the unit's clock; the numbers in front are seconds since the unit started", last, t[0], t[1], t[3], t[4], t[5], t[6]);
 }
-void log_run(void) { wake = CreateEventW(0, 0, 0, 0); thread_start("log", log_thread, 0, 0, 251); }
+void log_run(void) { wake = CreateEventW(0, 0, 0, 0); thread_start("log", log_thread, 0, 0, 251); thread_start("stick", stick_thread, 0, 0, 252); }
 
 void log_sync(void)
 {

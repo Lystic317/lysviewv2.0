@@ -48,10 +48,12 @@ void set_start_codes(u8 *p, u32 n);                    /* in place of each unit'
 /* ---- video.c ---- */
 extern volatile int video_failed;                      /* 1: the decoder cannot be had */
 extern volatile unsigned video_pictures;               /* how many have been decoded */
+extern void (*volatile video_came)(void);              /* called for each of them, on the decoder's thread; 0: nobody wants to know */
 void video_start(int width, int height, int crop_x, int crop_y, int crop_w, int crop_h);     /* a new stream */
 void video_push(const u8 *p, u32 n, u32 ts, int config);
 int video_room(void);                                  /* how many more video_push takes now */
 void video_stop(void);
+void video_drawn(void);                                /* the picture that video_take gave has been drawn: for the log */
 /* the newest picture: planes of w x h bytes and w/2 x h/2 pairs; 0: none. Drawing thread only; it stays valid until the next call. */
 const u8 *video_take(const u8 **uv, int *w, int *h, int *fresh);
 

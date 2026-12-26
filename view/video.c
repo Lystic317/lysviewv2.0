@@ -31,6 +31,7 @@ static volatile int asked, wanted;                     /* asked: counts video_st
 static lock lk;
 static HANDLE work, room, state_event, filled_event;
 volatile unsigned video_pictures;
+void (*volatile video_came)(void);
 volatile int video_failed;
 
 /* ---- the queue from carplay.c ---- */
@@ -41,6 +42,7 @@ static u32 slot_in, slot_out, slots_full;
 /* ---- the pictures ---- */
 static u8 *picture[4];
 static u32 picture_room;
+static u32 pic_came[4];                                /* when each came from the phone */
 static int pic_w, pic_h, newest = -1, showing = -1, looking = -1, is_fresh, picture_mode;
 
 void video_push(const u8 *p, u32 n, u32 ts, int config)
@@ -289,6 +291,49 @@ static DWORD decoder(void *unused)
 }
 
 /* ---- the thread that takes the pictures ---- */
+
+/* 64 bytes with each access. The decoder's memory is slow to read, in small pieces most of all. n: a multiple of 4 */
+static void copy_large(u8 *to, const u8 *from, u32 n)
+{
+  u32 left = n / 64;
+  if (left) __asm__ volatile("1: vldmia %1!, {d0-d7}\n vstmia %0!, {d0-d7}\n subs %2, %2, #1\n bne 1b"
+    : "+r"(to), "+r"(from), "+r"(left) : : "d0", "d1", "d2", "d3", "d4", "d5", "d6", "d7", "cc", "memory");
+  if (n % 64) copy_fast(to, from, n % 64);
+}
+
+/* which of the two ways is the faster one on this unit: the first pictures are taken over in both in turn */
+enum { TRIES = 60 };
+static u32 tried, took[2];
+static int way(void) { return tried < TRIES ? (int)(tried & 1) : took[1] < took[0]; }
+static void way_took(u32 ms)
+{
+  if (tried >= TRIES) return;
+  took[tried & 1] += ms;
+  if (++tried == TRIES) LOG("[video] taking %u pictures over: %u ms the unit's way, %u ms in large pieces, which is used from now on: %s", TRIES / 2, took[0], took[1], took[1] < took[0] ? "large pieces" : "the unit's way");
+}
+
+/* how old the pictures are, counted from when they came from the phone */
+static struct { u32 n, decoded, most; } age;
+static struct { u32 n, drawn, most; } age_drawn;
+static u32 skipped;
+void video_drawn(void)
+{
+  u32 a;
+  lock_in(&lk); a = showing >= 0 ? GetTickCount() - pic_came[showing] : 99999; lock_out(&lk);
+  if (a > 5000) return;
+  age_drawn.drawn += a; age_drawn.n++;
+  if (a > age_drawn.most) age_drawn.most = a;
+  if (age_drawn.n < 200) return;
+  LOG("[delay] a picture is decoded %u ms after it came (at most %u), and drawn after %u ms (at most %u); %u were left out for newer ones", age.n ? age.decoded / age.n : 0, age.most, age_drawn.drawn / age_drawn.n, age_drawn.most, skipped);
+  memset(&age, 0, sizeof age); memset(&age_drawn, 0, sizeof age_drawn); skipped = 0;
+}
+static u32 came_at(const omx_buffer *b)               /* give() has put it there, and the decoder hands it on */
+{
+  u32 now = GetTickCount();
+  u64 us = (u64)now * 1000u - ((u64)b->time_hi << 32 | b->time_lo);
+  return us >> 32 ? 0 : now - (u32)us / 1000u;         /* a division of 64 bits is not to be had here */
+}
+
 static void keep(const omx_buffer *b)
 {
   const u32 *p = port[1];
@@ -311,13 +356,21 @@ static void keep(const omx_buffer *b)
   lock_out(&lk);
   const u8 *y = b->data + b->offset + row * (u32)now.y + (u32)now.x, *uv = b->data + b->offset + row * rows + row * (u32)(now.y / 2) + (u32)now.x;
   u8 *o = picture[to];
-  for (u32 i = 0; i < h; i++, y += row, o += w) copy_fast(o, y, w);
-  for (u32 i = 0; i < h / 2; i++, uv += row, o += w) copy_fast(o, uv, w);
+  int large = way() && !((w | row | (u32)y | (u32)uv | (u32)o) & 3);
+  if (large) {
+    for (u32 i = 0; i < h; i++, y += row, o += w) copy_large(o, y, w);
+    for (u32 i = 0; i < h / 2; i++, uv += row, o += w) copy_large(o, uv, w);
+  } else {
+    for (u32 i = 0; i < h; i++, y += row, o += w) copy_fast(o, y, w);
+    for (u32 i = 0; i < h / 2; i++, uv += row, o += w) copy_fast(o, uv, w);
+  }
   lock_in(&lk);
-  pic_w = (int)w; pic_h = (int)h; newest = to; is_fresh = 1;
+  pic_w = (int)w; pic_h = (int)h; newest = to; is_fresh = 1; pic_came[to] = came_at(b);
   lock_out(&lk);
   video_pictures++;
+  if (video_came) video_came();
   t = GetTickCount() - t;
+  way_took(t);
   if (t > most) most = t;
   sum += t;
   if (t > 15) slow++;
@@ -339,7 +392,11 @@ static DWORD taker(void *unused)
       if (b->filled) {
         if (!ready_told) { ready_told = 1; LOG("[video] the first picture has come out: %u bytes, flags %x, brightness of its middle %u", b->filled, b->flags, b->data[b->offset + port[1][14] * (u32)(now.h / 2) + (u32)now.w / 2]); }
         broken = 0;                                    /* it copes */
-        keep(b);
+        u32 a = GetTickCount() - came_at(b);
+        if (a < 5000) { age.decoded += a; age.n++; if (a > age.most) age.most = a; }
+        int newer;
+        lock_in(&lk); newer = out_got != out_put; lock_out(&lk);
+        if (newer) { skipped++; video_pictures++; } else keep(b);
       } else LOGD("[video] an empty buffer has come out, flags %x", b->flags);
       b->filled = 0; b->offset = 0; b->flags = 0;
       int e = dec ? dec->fill(dec, b) : -1;

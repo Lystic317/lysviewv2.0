@@ -76,7 +76,13 @@ Good to know:
 * The reversing camera, calls and messages of the car come first. CarPlay comes back after them.
 * The browser uses the web engine that is in the car already, from 2013. Simple pages work best, and it plays no video. It gets no
   security updates: **do not log in, bank or pay with it.** It keeps no cookies and no history.
-* Lysview keeps the logs of its last three runs in its own folder on the head unit. It does not copy or send them anywhere.
+* Lysview keeps the logs of its last three runs in its own folder on the head unit. It copies them to a USB stick only if you have made
+  a folder named `Lysview-logs` on it, and sends them nowhere. They say how many pictures a second come, are decoded and are drawn, and
+  how long a picture takes from its arrival to the screen.
+* The iPhone is asked for up to 60 pictures a second, as the car's own CarPlay does. How many it sends is up to the iPhone: 30 to 53 in
+  a first test with an IHU 3.2, of which about 30 were drawn.
+* If CarPlay stays small after an update of Lysview although the iPhone was connected again, restart the head unit without the iPhone,
+  open Lysview, and connect the iPhone then.
 * You are responsible for driving safely and for the law where you drive.
 
 ## How it works

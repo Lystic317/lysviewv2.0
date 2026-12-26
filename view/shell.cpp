@@ -4,48 +4,53 @@
  * From SPAppstore, view/shell.cpp, by way of SensusAuto and SensusMirror. The sequence follows sls13n's sensus-sdk.
  *
  * Built with ihu/toolchain.py and no Qt headers, so the object that receives Qt signals has its
- * meta-object written out by hand below (what moc would generate for a class with six slots). */
+ * meta-object written out by hand below (what moc would generate for a class with a signal and seven slots). */
 #include "view.h"
 #include "web.h"
 
 /* ---- meta-object of ViewShell ------------------------------------------------ */
 
 static const struct {
-  QByteArrayData data[8];
-  char chars[56];
+  QByteArrayData data[10];
+  char chars[71];
 } shell_strings = {
   { /* offset = where the text starts, counted from its own entry */
-    { -1, 9, 0, 8 * 16 - 0 * 16 + 0 },       /* 0 "ViewShell" */
-    { -1, 6, 0, 8 * 16 - 1 * 16 + 10 },      /* 1 "onWill" */
-    { -1, 0, 0, 8 * 16 - 2 * 16 + 17 },      /* 2 "" */
-    { -1, 5, 0, 8 * 16 - 3 * 16 + 18 },      /* 3 "onDid" */
-    { -1, 7, 0, 8 * 16 - 4 * 16 + 24 },      /* 4 "onFrame" */
-    { -1, 6, 0, 8 * 16 - 5 * 16 + 32 },      /* 5 "onFull" */
-    { -1, 9, 0, 8 * 16 - 6 * 16 + 39 },      /* 6 "onCommand" */
-    { -1, 6, 0, 8 * 16 - 7 * 16 + 49 },      /* 7 "onDraw" */
+    { -1, 9, 0, 10 * 16 - 0 * 16 + 0 },       /* 0 "ViewShell" */
+    { -1, 6, 0, 10 * 16 - 1 * 16 + 10 },      /* 1 "onWill" */
+    { -1, 0, 0, 10 * 16 - 2 * 16 + 17 },      /* 2 "" */
+    { -1, 5, 0, 10 * 16 - 3 * 16 + 18 },      /* 3 "onDid" */
+    { -1, 7, 0, 10 * 16 - 4 * 16 + 24 },      /* 4 "onFrame" */
+    { -1, 6, 0, 10 * 16 - 5 * 16 + 32 },      /* 5 "onFull" */
+    { -1, 9, 0, 10 * 16 - 6 * 16 + 39 },      /* 6 "onCommand" */
+    { -1, 6, 0, 10 * 16 - 7 * 16 + 49 },      /* 7 "onDraw" */
+    { -1, 4, 0, 10 * 16 - 8 * 16 + 56 },      /* 8 "came" */
+    { -1, 9, 0, 10 * 16 - 9 * 16 + 61 },      /* 9 "onPicture" */
   },
-  "ViewShell\0onWill\0\0onDid\0onFrame\0onFull\0onCommand\0onDraw"
+  "ViewShell\0onWill\0\0onDid\0onFrame\0onFull\0onCommand\0onDraw\0came\0onPicture"
 };
 
 static const unsigned shell_data[] = {
   7,        /* revision */
   0,        /* class name */
   0, 0,     /* class info */
-  6, 14,    /* methods: count, offset */
+  8, 14,    /* methods: count, offset */
   0, 0,     /* properties */
   0, 0,     /* enums */
   0, 0,     /* constructors */
   0,        /* flags */
-  0,        /* signal count */
-  /* slots: name, argc, parameters, tag, flags (public slot) */
-  1, 0, 44, 2, 0x0a,
-  3, 0, 45, 2, 0x0a,
-  4, 0, 46, 2, 0x0a,
-  5, 0, 47, 2, 0x0a,
-  6, 0, 48, 2, 0x0a,
-  7, 0, 49, 2, 0x0a,
+  1,        /* signal count */
+  /* the signal, which has to be first: name, argc, parameters, tag, flags (public signal) */
+  8, 0, 54, 2, 0x06,
+  /* slots: the same, flags (public slot) */
+  1, 0, 55, 2, 0x0a,
+  3, 0, 56, 2, 0x0a,
+  4, 0, 57, 2, 0x0a,
+  5, 0, 58, 2, 0x0a,
+  6, 0, 59, 2, 0x0a,
+  7, 0, 60, 2, 0x0a,
+  9, 0, 61, 2, 0x0a,
   /* parameters: return type only (QMetaType::Void) */
-  43, 43, 43, 43, 43, 43,
+  43, 43, 43, 43, 43, 43, 43, 43,
   0
 };
 
@@ -79,6 +84,19 @@ static void describe(QIVIBuiltInSystemUI *ui, bool collapsed)
 
 static bool same(const char *a, const char *b) { while (*a && *a == *b) a++, b++; return *a == *b; }
 
+/* Without anti-aliasing the unit has much less to draw. All apps so far have it on, so it may be that no window comes up without. Hence the
+ * mark data\\plain-try, made when the window is first shown and gone with the first frame: a start that finds it has anti-aliasing on again,
+ * and leaves the mark for all that follow. */
+static bool plain;
+static wchar_t plain_mark[300];
+bool shell_plain()
+{
+  wsprintfW(plain_mark, L"%splain-try", g_data);
+  plain = GetFileAttributesW(plain_mark) == 0xFFFFFFFFu;
+  LOG("[view] anti-aliasing: %s", plain ? "off" : "on, as nothing was drawn without it");
+  return plain;
+}
+
 enum { WEB_TOP = 100 };                                  /* where the page begins in the app: below qml/Browser.qml's address line */
 
 /* ---- the handshake --------------------------------------------------------------- */
@@ -98,8 +116,8 @@ public:
     id = QObject::qt_metacall(c, id, a);
     if (id < 0) return id;
     if (c == QMetaObject::InvokeMetaMethod) {
-      if (id < 6) shell_static_metacall(this, c, id, a);
-      id -= 6;
+      if (id < 8) shell_static_metacall(this, c, id, a);
+      id -= 8;
     }
     return id;
   }
@@ -128,7 +146,18 @@ public:
     watch();
   }
 
-  void onFrame() { if (!frames++) LOG("[view] first frame drawn"); }
+  /* A picture of the phone has been decoded: reason to draw the window again. In the window's thread. The mark goes first, so that a
+   * picture which comes during this gives a signal of its own. */
+  void onPicture()
+  {
+    __atomic_store_n(&coming, 0, __ATOMIC_SEQ_CST);
+    if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
+  }
+
+  /* On the decoder's thread. One signal at a time is on its way: where the window is slower than the phone, it draws the newest picture. */
+  void came() { if (!__atomic_exchange_n(&coming, 1, __ATOMIC_SEQ_CST)) QMetaObject::activate(this, &shell_meta, 0, 0); }
+
+  void onFrame() { if (!frames++) { LOG("[view] first frame drawn"); if (plain) DeleteFileW(plain_mark); } }
 
   void onFull()
   {
@@ -225,11 +254,12 @@ protected:
   }
 
 private:
-  /* a hundred times a second: a new picture is reason to draw the window again. Five times a second: how things stand */
+  /* a hundred times a second: whether what is shown has changed, and the browser, which is another program. Five times a second: how things
+   * stand. The phone's pictures do not wait for this: see onPicture */
   void onBeat()
   {
     if (shown != (last.layoutState == 4 && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0)) show();
-    if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
+    if (!video_came) onPicture();                      /* only where its signal could not be connected */
     web_beat();
     if (web_shown != (web_open && last.layoutState == 4 && !shown && web_state >= WEB_LOADING)) show();
     if (web_shown && allowed && web_seen != web_picture()) { web_seen = web_picture(); view->quickWindow()->update(); }
@@ -253,6 +283,10 @@ private:
     allowed = on;
     LOG("[view] window %s", on ? "shown" : "hidden");
     if (!on) { view->window()->hide(); return; }
+    if (plain && !frames) {
+      HANDLE h = CreateFileW(plain_mark, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, 0);
+      if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    }
     view->window()->show();
     view->window()->requestActivate();
   }
@@ -264,6 +298,7 @@ private:
   int beat;                                            /* the timer of onBeat */
   int described;                                       /* the tile: 0 to be given, 1 name and picture, 2 empty */
   unsigned beats, seen;
+  int coming = 0;                                      /* 1: the signal of a new picture is on its way to onPicture */
   int shown;                                           /* the size of the picture that is on the screen, 0: none */
   bool web_open = false, web_shown = false;            /* the browser's page is open; its picture is on the screen */
   int web_height = 0;
@@ -275,13 +310,18 @@ static void shell_static_metacall(QObject *o, QMetaObject::Call c, int id, void 
 {
   ViewShell *s = static_cast<ViewShell *>(o);
   if (c != QMetaObject::InvokeMetaMethod) return;
-  if (id == 0) s->onWill();
-  else if (id == 1) s->onDid();
-  else if (id == 2) s->onFrame();
-  else if (id == 3) s->onFull();
-  else if (id == 4) s->onCommand(a);
-  else if (id == 5) screen_draw();                     /* on Qt's drawing thread: touches nothing of the object */
+  if (id == 1) s->onWill();
+  else if (id == 2) s->onDid();
+  else if (id == 3) s->onFrame();
+  else if (id == 4) s->onFull();
+  else if (id == 5) s->onCommand(a);
+  else if (id == 6) screen_draw();                     /* on Qt's drawing thread: touches nothing of the object */
+  else if (id == 7) s->onPicture();
+  else if (id == 0) QMetaObject::activate(o, &shell_meta, 0, 0);
 }
+
+static ViewShell *the_shell;
+static void picture_came() { the_shell->came(); }
 
 static bool link_signal(QObject *sender, const char *signal, QObject *receiver, const char *slot, const char *what, Qt::ConnectionType how = Qt::AutoConnection)
 {
@@ -322,6 +362,8 @@ ViewShell *shell_start(QQuickView *view)
   QIVIBuiltInSystemUI *sysui = load_ivi() ? new (ihu_alloc(1024)) QIVIBuiltInSystemUI() : 0;
   shell_meta.d.superdata = qobject_meta_import;
   ViewShell *shell = new (ihu_alloc(sizeof(ViewShell) + 64)) ViewShell(view, sysui);
+  the_shell = shell;
+  if (link_signal(shell, "2came()", shell, "1onPicture()", "a new picture", Qt::QueuedConnection)) video_came = picture_came;      /* queued: from the decoder's thread to the window's */
   link_signal(view->object(), "2frameSwapped()", shell, "1onFrame()", "frameSwapped");
   if (screen_start()) link_signal(view->object(), "2afterRendering()", shell, "1onDraw()", "afterRendering", Qt::DirectConnection);
   if (sysui) {

@@ -48,7 +48,7 @@ extern "C" int ihu_main(void)
   view->setResizeMode(QQuickView::SizeRootObjectToView);
   {                                                        /* the whole screen, see-through, as the unit composes apps */
     QSurfaceFormat f = view->window()->requestedFormat();
-    f.setSamples(8);                                       /* as in SPAppstore and Doom, whose windows are known to come up */
+    if (!shell_plain()) f.setSamples(8);                   /* as in SPAppstore and Doom, whose windows are known to come up. Without it there is much less to draw */
     view->window()->setFormat(f);
     view->window()->resize(768, 1024);
     view->quickWindow()->setColor(QColor(Qt::transparent));

@@ -164,7 +164,7 @@ void screen_draw(void)
     glEnableVertexAttribArray(0);
     glVertexAttribPointer(0, 2, FLOAT, 0, 0, corners);
     glDrawArrays(TRIANGLE_STRIP, 0, 4);
-    if (fresh && !web) screen_drawn++;
+    if (fresh && !web) { screen_drawn++; video_drawn(); }
     if (first) LOG("[screen] first picture drawn at %d,%d %dx%d, window %dx%d, OpenGL error %u", px, py, w, h, view[2], view[3], glGetError());
   }
 

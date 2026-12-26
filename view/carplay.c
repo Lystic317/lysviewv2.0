@@ -191,7 +191,7 @@ static int say(u32 what)
 
 /* ---- what is going on in DiPO.exe ---- */
 static struct { u32 settings, told, screen, input, session, status, owner, stream; } is;
-static const u32 unit_size[6] = { 748, 480, 134, 86, 8, 60 }, our_size[6] = { FULL_W, FULL_H, 134, 153, 8, 30 };      /* 748 pixels are 134 mm */
+static const u32 unit_size[6] = { 748, 480, 134, 86, 8, 60 }, our_size[6] = { FULL_W, FULL_H, 134, 153, 8, 60 };      /* 748 pixels are 134 mm */
 
 
 /* The first iPhone after the unit's start is told the size in the settings, which is then noted down for all that follow. From then on the
@@ -513,6 +513,20 @@ static void end_live(int how)
   carplay_live = how;
 }
 
+/* how many pictures a second come, are decoded and are drawn, every five seconds: whether the decoder and the screen keep up */
+static void speed(u32 now)
+{
+  static u32 from, came_then, decoded_then, drawn_then;
+  static int least;
+  int room = video_room();
+  u32 t = now - from;
+  if (!from || t > 8000 || count.pictures < came_then) { from = now | 1; came_then = count.pictures; decoded_then = video_pictures; drawn_then = screen_drawn; least = room; return; }
+  if (room < least) least = room;
+  if (t < 5000) return;
+  LOG("[speed] a second: %u came, %u decoded, %u drawn; the decoder's queue had at least %d places free", (count.pictures - came_then) * 1000 / t, (video_pictures - decoded_then) * 1000 / t, (screen_drawn - drawn_then) * 1000 / t, least);
+  from = now | 1; came_then = count.pictures; decoded_then = video_pictures; drawn_then = screen_drawn; least = room;
+}
+
 static DWORD worker(void *unused)
 {
   u32 looked = 0, listed = 0, changed = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, reported = 0;
@@ -578,6 +592,7 @@ static DWORD worker(void *unused)
     if (is.status == SAID_CAMERA || is.status == SAID_CALL) changed = now;      /* half a second after it ends */
     read_ring(now);
     if (!taken) continue;
+    speed(now);
 
     if (video_pictures != decoded) { decoded = video_pictures; decoded_at = now; given = count.pictures; carplay_live = LIVE_YES; if (now - since > 20000) tries = 0; }
     if (carplay_w) {

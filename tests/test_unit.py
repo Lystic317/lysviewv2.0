@@ -178,9 +178,10 @@ def call(fn, *args):
 # ---- the stand-ins ----
 files, events, next_handle, locks, last_error, held, soon_done = {}, {}, 100, {}, 0, [], []
 props, links, timers, drawn, updates, tiles = {}, {}, {}, {}, 0, []
+came, out_at, late, rows = 0, None, [], []                                   # signals on their way to the window's thread; when a picture was decoded; how long each took to be drawn
 layout = (0, 0, 0, 0, 0, 0, 0)
 running, free_mb = ["nk.exe", "QtArbiter.exe", "DiPO.exe", EXE], 2000
-MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000B9\\data", re.I)
+MAY_WRITE = re.compile(r"\\HDD3\\Qt\\0x000000B9\\data|^\\UH\d\\Lysview-logs\\view-\d+\.log$", re.I)
 
 
 class Browser:
@@ -231,7 +232,7 @@ def omx_state(d, new): d.state = new; pending.append((u32(d.cb), (d.comp, 0, 0, 
 
 
 def on_call(_uc, at, _size, _):
-    global updates, last_error
+    global updates, last_error, came, out_at
     n = names[(at - STUBS) // 4]
     r = 0
     if n.startswith("omx."): dec = Decoder; assert dec.use and dec.comp == arg(0)
@@ -395,6 +396,7 @@ def on_call(_uc, at, _size, _):
     elif n.startswith("?killTimer"): timers[arg(1)][1] = NEVER
     elif n.startswith("?timerId"): r = u32(arg(0))
     elif n.startswith("?update@"): updates += 1
+    elif n.startswith("?activate@"): assert links["came()"][2] == 2, "not queued: it would run on the decoder's thread"; came += 1
     elif n.startswith("?exec@"): return pause("exec", NEVER)
     elif n == "?getWidgetAttribute@QIVIBuiltInSystemUI@@QBA?AUSystemUI_LayoutInfo@@XZ": w32(arg(1), *layout); r = arg(1)
     elif n.startswith("?requestGetStartUp"): w32(arg(1), 0, 0, 0, 0); r = arg(1)
@@ -407,8 +409,10 @@ def on_call(_uc, at, _size, _):
     elif n in ("glCreateShader", "glCreateProgram"): r = 5
     elif n == "glGenTextures": w32(arg(1), 11, 12)
     elif n == "glTexImage2D": drawn[arg(6)] = (arg(3), arg(4), bytes(uc.mem_read(arg(8), 8)))
+    elif n == "glTexSubImage2D": arg(6) != 0x1908 and rows.append(bytes(uc.mem_read(arg(8) + 748 * 3, 748)))
+    elif n.startswith("?setSamples@"): props["samples"] = arg(1)
     elif n == "glViewport": drawn["last"] = tuple(arg(i) for i in range(4))
-    elif n == "glDrawArrays": drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now
+    elif n == "glDrawArrays": drawn["at"] = drawn["last"]; drawn["n"] = drawn.get("n", 0) + 1; drawn["when"] = now; out_at is not None and late.append(now - out_at); out_at = None
     uc.reg_write(R[0], int(r) & 0xFFFFFFFF)
 
 
@@ -429,7 +433,7 @@ def settings(w, h):
 class Car:
     LOW, HIGH, ID, RING = 0x10000, 0x300000, 0x102, 0x70800
     CLIENT, SCREEN, INPUT, THREAD, LIST, TOLD = 0x200000, 0x201000, 0x202000, 0x203000, 0x204000, 0x205000
-    UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 30)
+    UNIT, OURS = (748, 480, 134, 86, 8, 60), (748, 856, 134, 153, 8, 60)
     mem, lives, written, says, asked_menu, asked_phone, fingers, sent, lost = bytearray(HIGH), True, [], [], [], [], [], [], 0
     signalled, woken, locked, waits, todo, busy, slow = False, False, False, False, [], 0, 0
     answers, plays, phone_sends, stream, size, touches = True, True, True, False, None, []
@@ -521,7 +525,7 @@ class Car:
             units = (settings(*c.size) if not n else []) + [(b"\x21" if n else b"\x25") + bytes([1 + (len(c.sent) * 7 + i) % 255 for i in range(200)]) * (n % 7 * 9 + 1 if n else 150) + b"\7" * (n % 4)]
             wait = c.write(struct.pack("<Q", 0), b"".join(struct.pack(">I", len(u)) + u for u in units))      # each with its length in front
             if not wait: c.sent.append(b"".join(b"\0\0\0\1" + u for u in units))
-            soon_done.append((now + (wait or 33), picture))
+            soon_done.append((now + (wait or 1000 / (c.get(c.TOLD + 0x10) or 60)), picture))
         soon_done.append((now + 200, picture))
 
     def stop():
@@ -605,6 +609,7 @@ uc.hook_add(UC_HOOK_CODE, on_call, begin=STUBS, end=STUBS + 0xEFFF)
 
 
 def decode(d_):
+    global out_at
     while d_.state == 3 and d_.inputs and d_.free_out and now >= d_.ready:
         d_.ready = now + d_.delay
         d, b = d_.inputs.pop(0)
@@ -614,8 +619,9 @@ def decode(d_):
         out, p = d_.free_out.pop(0), d_.ports[1]
         for i in range(0, p[14] * p[13], p[14] * 100): uc.mem_write(u32(out + 8) + i, b"\x51" * 8)
         uc.mem_write(u32(out + 8) + p[14] * p[15], b"\xC0" * 8)
-        w32(out + 0x10, p[14] * p[15] * 3 // 2); w32(out + 0x40, 0x10); d_.made += 1
-        pending.append((u32(d_.cb + 8), (d_.comp, 0, out)))
+        for at in (0, p[14] * p[15]): uc.mem_write(u32(out + 8) + at + p[14] * 3, bytes((7 * i + d_.made) % 251 for i in range(p[14])))      # a row of its own in each picture
+        w32(out + 0x10, p[14] * p[15] * 3 // 2); w32(out + 0x38, u32(b + 0x38), u32(b + 0x3C)); w32(out + 0x40, 0x10); d_.made += 1
+        pending.append((u32(d_.cb + 8), (d_.comp, 0, out))); out_at = now
 
 
 # ---- Qt's side of the signals: the slot is found by name in the program's hand-written meta-object, as Qt does it ----
@@ -635,7 +641,7 @@ def emit(signal, *values):
 
 def advance(ms):
     """lets the unit run for this long"""
-    global now, updates
+    global now, updates, came
     end = now + ms
     while True:
         decode(Decoder)
@@ -650,6 +656,7 @@ def advance(ms):
                 run(t, then() if then else None); ran = True
         for i, t in list(timers.items()):
             if t[1] <= now: t[1] = now + t[0]; w32(SCRATCH + 128, i); call(u32(u32(t[2]) + 24), t[2], SCRATCH + 128)
+        while came: came -= 1; emit("came()")
         if updates: updates = 0; emit("afterRendering()"); emit("frameSwapped()")
         if ran and any(t.wake <= now or (t.on and t.on()) for t in threads) or born or pending: continue
         if now >= end: return
@@ -724,8 +731,9 @@ def show():
     check("and still knows what the menu itself said", Car.get(0xC2ADC) == 6)
     check("the unit's player gets none of the large pictures, and goes on waiting", Car.played == 0 and Car.player == "waits" and Car.lost == 0, (Car.played, Car.player, Car.lost))
     n = len(Decoder.given)
-    check("every picture reaches the decoder, whole and in order, also over the end of the ring", n > 550 and Decoder.given == Car.sent[:n] and len(Car.sent) - n < 4, (n, len(Car.sent)))
-    check("30 a second on the screen, in whole blocks for the decoder", drawn["n"] > 550 and Decoder.ports[1][12:14] == [752, 864] and drawn[0x1909][:2] == (748, 856), (drawn["n"], Decoder.ports[1]))
+    check("every picture reaches the decoder, whole and in order, also over the end of the ring", n > 1100 and Decoder.given == Car.sent[:n] and len(Car.sent) - n < 4, (n, len(Car.sent)))
+    check("60 a second on the screen, in whole blocks for the decoder", drawn["n"] > 1100 and Decoder.ports[1][12:14] == [752, 864] and drawn[0x1909][:2] == (748, 856), (drawn["n"], Decoder.ports[1]))
+    check("each picture is drawn as soon as it is decoded, not at the next look", len(late) > 1100 and max(late[5:]) < 1, (len(late), max(late), sum(late) / len(late)))
     area = (10, 56, 748, 856)
     check("touches are taken where the picture is", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == area == struct.unpack_from("<4I", Car.mem, Car.THREAD + 0xF0))
     Car.touch(5, (110, 156), (110, 156)); advance(3); press(3, 1); advance(300)
@@ -738,10 +746,14 @@ def show():
     check("away from full view the car takes the screen back, and the phone stops", Car.says == [3, 6] and Car.get(Car.SCREEN + 0x1C) == 0 and not Car.stream and Car.get(0xC2ADC) == 6, Car.says)
     check("the touches' place is as before", struct.unpack_from("<4I", Car.mem, Car.INPUT + 0xC) == (10, 424, 748, 480) and Decoder.freed == 1 and props["live"] == 0)
     place(4); check("back in full view it goes on by itself", until(lambda: props["live"] == 2, 5000) and Car.says == [3, 6, 3])
-    os.makedirs(real("\\UH1")); place(3); advance(7000); check("nothing is written to a stick", not os.listdir(real("\\UH1")))
+    os.makedirs(real("\\UH1")); place(3); advance(7000); advance(4000); check("nothing is written to a stick", not os.listdir(real("\\UH1")))
+    os.makedirs(real("\\UH2\\Lysview-logs")); put("\\UH2\\Lysview-logs\\view-0001.log", b"old" * 99999); advance(25000); check("but to one with the folder for it: this log, once, with the speed", (t := open(real("\\UH2\\Lysview-logs\\view-0001.log"), encoding="latin-1", newline="").read()) and len(t) > 2000 and the_log().startswith(t) and "large pieces" in t and re.search(r"\[delay\] a picture is decoded \d ms after it came \(at most \d+\), and drawn after \d ms", t) and re.search(r"\[speed\] a second: (59|60) came, (59|60) decoded, (59|60) drawn", t), t[-600:])
     check("DiPO.exe is called with both signals, and let go at once", not Car.waits and max(int(x) for x in re.findall(r"(?:done|taken in) after (\d+) ms", the_log())) < 20, re.findall(r".* after \d+ ms", the_log()))
     Car.unplug(); advance(600)
     check("the player was let go", Car.player == "none")
+    good = {bytes((7 * i + k) % 251 for i in range(748)) for k in range(251)}
+    check("all pictures are whole, copied in either way", len(rows) > 2000 and all(row in good for row in rows), (len(rows), [i for i, row in enumerate(rows) if row not in good][:20]))
+    check("anti-aliasing is off, and as a picture was drawn it stays so", "samples" not in props and not os.path.exists(real(HOME + "data\\plain-try")), props)
 
 
 def small():
@@ -897,10 +909,12 @@ def early():
 
 
 def again():
-    put(HOME + "data\\full-try"); start(); advance(1000)
+    put(HOME + "data\\full-try"); put(HOME + "data\\plain-try"); [put(HOME + "data\\out\\view-000%d.log" % i, b"run %d" % i) for i in (1, 4, 5)]; os.makedirs(real("\\UH3\\Lysview-logs")); start(); advance(1000)
     check("the unit went down within a minute of the last start: the size is left alone", not Car.written and props["size"] == 0, Car.written)
+    check("nothing was drawn without anti-aliasing at the last start: it is on, and stays so", props.get("samples") == 8 and os.path.exists(real(HOME + "data\\plain-try")), props)
     check("but only this once", not os.path.exists(real(HOME + "data\\full-try")))
     press(1, 1); advance(600); check("and a tap sets it", picture_size() == Car.OURS)
+    advance(12000); to = real("\\UH3\\Lysview-logs"); check("the logs that are kept go to the stick, the older ones too", sorted(os.listdir(to)) == ["view-000%d.log" % i for i in (4, 5, 6)] and open(to + "/view-0005.log").read() == "run 5", os.listdir(to))
 
 
 def web():
