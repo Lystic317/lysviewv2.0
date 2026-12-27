@@ -47,7 +47,7 @@ volatile unsigned screen_drawn;
 static const char *const way_name[WAYS] = { "a point each", "four in one, RGBA", "four in one, BGRA" };
 typedef struct { u32 n, asking, handing, shown, slow, most; } times;      /* ms: to ask OpenGL how things stand, to hand the picture over, all until it is shown */
 static times sum[WAYS], lately;
-static int way, ways = WAYS, proven, drawn_way, timing, tried;      /* proven: a bit for each that OpenGL has taken a picture in; drawn_way: that of the picture in the textures; tried: pictures so far, until ROUND * ROUNDS */
+static int way, ways = 1, proven, drawn_way, timing, tried;      /* ways 1: only "a point each". The packed "four in one" ways measured ~62-65 ms a picture on the IHU 3.0 against ~30 ms, so the comparison over the first pictures drew only about half of them. proven: a bit for each that OpenGL has taken a picture in; drawn_way: that of the picture in the textures; tried: pictures so far, until ROUND * ROUNDS */
 static u32 began, asked, handed;
 
 static void add(times *s, u32 all)

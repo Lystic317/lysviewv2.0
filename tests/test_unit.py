@@ -16,7 +16,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
-STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "quick", "quick@3.0", "steady@3.0"]              # the same with the other known unit, and its own: no decoder library
+STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "plain", "plain@3.0"]              # the same with the other known unit, and its own: no decoder library
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + sys.argv[1:], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
@@ -883,21 +883,15 @@ def race2():
     Car.menu(Car.OTHER); check("after it the picture comes", until(lambda: props["live"] == 2, 6000), props)
 
 
-def ways(best, turns):
+def plain():
+    GPU.cost = 12, 5, 3                                 # the packed ways are set as the quickest, yet none is used
     connected(); live(); advance(20000)
     lines = [x for x in the_log().splitlines() if "[screen]" in x]
-    check("each way of handing a picture over was measured, as often as the others", len([x for x in lines if ", %d pictures: " % (19 * (18 // turns - 1)) in x]) == turns, lines)
+    timed = [x for x in lines if " pictures: " in x and "us to ask" in x]
+    check("only a point each is measured, no way is compared", len(timed) == 1 and "a point each" in timed[0], timed or lines)
     check("what the unit's OpenGL can do is in the log, to its end", any("can: GL_FIRST" in x for x in lines) and any(x.endswith("GL_LAST") for x in lines), lines)
-    check("the quickest is kept: " + best, any("from now on: " + best in x for x in lines), lines)
+    check("a point each is what is used", any("from now on: a point each" in x for x in lines), lines)
     check("brightness and colour are always of the same picture", not GPU.wrong and GPU.of, GPU.wrong[:5])
-
-
-def quick():
-    GPU.cost = 12, 5, 3; ways("four in one, BGRA", 3)
-
-
-def steady():
-    GPU.cost, GPU.no_bgra = (3, 5, 0), True; ways("a point each", 2)
 
 
 def small():
