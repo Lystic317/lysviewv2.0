@@ -25,8 +25,8 @@ It has these tiles:
 
 ## What you need
 
-* A Volvo with an **IHU 3.2** head unit, with CarPlay already enabled. With any other CarPlay program than the one it was made
-  for, Lysview changes nothing and says so.
+* A Volvo with an **IHU 3.2** head unit, with CarPlay already enabled. Lysview recognizes DiPO.exe fingerprints `0x4971FD1F`
+  and `0x0F5D5C05`. For other fingerprints, it reports the mismatch and leaves DiPO.exe alone.
 * A USB stick formatted as **FAT32**.
 * A computer with Python 3.9 or newer and an internet connection.
 
