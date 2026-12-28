@@ -36,6 +36,7 @@ enum { LINK_OTHER = -2, LINK_CLOSED, LINK_NONE, LINK_READY, LINK_PHONE };
 enum { LIVE_NO_DECODER = -4, LIVE_NO_PICTURE, LIVE_NO_ANSWER, LIVE_NO_RING, LIVE_NO, LIVE_ASKED, LIVE_YES };
 extern volatile int carplay_link;                      /* the unit's CarPlay program: not the one we know, cannot be reached, not found yet, there, there with an iPhone */
 extern volatile int carplay_size;                      /* 0: the unit's own; 1: ours from the next connection on; 2: ours; 3: the unit's own from the next connection on */
+extern volatile int carplay_plane;                     /* 1: the unit's own filters show the picture, under the window: see graph30.h */
 extern volatile int carplay_live;                      /* below 0: why it ended */
 extern volatile int carplay_x, carplay_y, carplay_w, carplay_h;      /* where the picture is. carplay_w 0: there is none */
 void carplay_start(void);
@@ -54,6 +55,9 @@ void video_start(int width, int height, int crop_x, int crop_y, int crop_w, int 
 void video_push(const u8 *p, u32 n, u32 ts, int config);
 int video_room(void);                                  /* how many more video_push takes now */
 void video_stop(void);
+void video_beat(void);                                 /* often, with carplay_plane: counts what the filters have shown, and sees when they fail */
+extern volatile int video_opening;                     /* 1: the filters are being joined */
+void video_closed(void);
 /* the newest picture; 0: none. Drawing thread only; it stays valid until the next call. */
 typedef struct { const u8 *y, *u, *v; int row, uv_row, w, h, fresh; } video_picture;      /* row, uv_row: bytes in a row, perhaps more than are seen. v 0: u has pairs of both */
 int video_take(video_picture *p);

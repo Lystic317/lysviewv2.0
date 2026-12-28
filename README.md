@@ -18,9 +18,10 @@ It has these tiles:
 > warranty. You use it entirely at your own risk, and the authors accept no responsibility for any damage.
 >
 > Its CarPlay and browser code has run in **one car** (an IHU 3.2). The Lysview package itself has not been tried in a car yet.
-> On an **IHU 3.0** CarPlay in full view has run in one car, for over two hours, with some gaps of about two seconds. That unit has no
-> decoder for apps, so the video is decoded on the processor there. The decoder has been changed since then: that one has run
-> in the same car for 20 seconds so far. It decoded every picture, but only about half of them were drawn (15 a second).
+> On an **IHU 3.0** CarPlay in full view has run in one car for over two hours, decoded on the processor, which was too slow for some pictures.
+> The app now uses the car's own hardware decoder there. **That has not run in a car in Lysview yet**, only in an emulator, and in a
+> test app of mazzarin's in one car. The reversing camera uses the same layer of the screen, so **try it parked first**: put the car in
+> reverse with CarPlay on the screen, and once more while CarPlay starts. If the camera is late or covered, do not use the app while driving.
 
 > [!IMPORTANT]
 > **This project is not affiliated with Volvo or Apple in any way**, and **no Volvo VBF files or firmware are included or will be
@@ -86,7 +87,8 @@ Good to know:
 
 The car's own program `DiPO.exe` talks to the iPhone, and still does. Lysview ([view/carplay.c](view/carplay.c)) writes a larger
 picture size into that program's memory, tells it that CarPlay is on the screen, reads the H.264 stream along with the car's own
-player, and shows it through a decoder of its own. On an IHU 3.0 that is FFmpeg's, on the processor ([ihu/h264](ihu/h264)). Before it
+player, and shows it through a decoder of its own. On an IHU 3.0 it ends the car's own player instead and shows the stream with the car's
+hardware decoder ([view/graph30.c](view/graph30.c)), or decodes it with FFmpeg's on the processor ([ihu/h264](ihu/h264)). Before it
 writes anything, it compares the running program with the two it was made for by a checksum. The browser ([web/main.cpp](web/main.cpp)) is a program of its own, so a page that ends it does not end
 CarPlay.
 
@@ -110,7 +112,7 @@ python tests/test_unit.py
 python tests/test_web.py
 ```
 
-Run `python build.py` first. `test_web.py` also needs `gcc`. For the decoder of the IHU 3.0 there are two more:
+Run `python build.py` and `python build.py fake30` first. `test_web.py` also needs `gcc`. For the decoders of the IHU 3.0 there are three more:
 
 ```sh
 python tests/test_h264.py
@@ -122,6 +124,13 @@ python tests/test_arm.py
 
 The first runs it with real threads. The second needs Docker: it runs the decoder as it is in the app on an emulated Cortex-A9, checks that
 every picture is right, and estimates how much work one is. It cannot measure time, so use it to compare two builds.
+
+```sh
+python tests/test_graph30.py
+```
+
+That one runs the part that uses the hardware decoder, against stand-ins for the car's filters and display. On a Mac it needs the Docker image that
+`test_arm.py` makes.
 
 ## Licence
 
@@ -138,6 +147,9 @@ every picture is right, and estimates how much work one is. It cannot measure ti
 
 **Thank you** for your work and for sharing it:
 
+* **mazzarin** ([Sensus-CarPlay-Core, pull request 1](https://github.com/nis057489/Sensus-CarPlay-Core/pull/1)): CarPlay on the hardware
+  decoder of an IHU 3.0. They found out how to free the decoder from the car's own player and showed that it works in a car. Used here with their permission.
+* **Salru13** and **KxP** ([Android Auto+](https://github.com/aaayd/SensusAndroidAutoPlus)): the code that drives that decoder, which mazzarin's work builds on.
 * **aaayd** ([SPAppstore](https://github.com/aaayd/SPAppstore), SensusAuto and SensusMirror)
 * [OpenIHU](https://github.com/x119/OpenIHU)
 * [FFmpeg](https://ffmpeg.org)

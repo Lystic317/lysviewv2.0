@@ -200,10 +200,10 @@ public:
     shown = full && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0;
     bool web = full && !shown && web_open && web_state >= WEB_LOADING;
     web_shown = web;
-    if (shown) screen_place(carplay_x, carplay_y, carplay_w, carplay_h, 0);
+    if (shown && !carplay_plane) screen_place(carplay_x, carplay_y, carplay_w, carplay_h, 0);
     else if (web) screen_place(last.x, last.y + WEB_TOP, WEB_W, web_height, 1);
     else screen_place(0, 0, 0, 0, 0);
-    set("live", carplay_live); set("pictureHeight", shown ? carplay_h : 0);
+    set("under", carplay_plane); set("live", carplay_live); set("pictureHeight", shown ? carplay_h : 0);
     view->quickWindow()->update();
   }
 
@@ -229,7 +229,7 @@ private:
   void onBeat()
   {
     if (shown != (last.layoutState == 4 && carplay_live == LIVE_YES ? carplay_w * 4096 + carplay_h : 0)) show();
-    if (shown && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
+    if (shown && !carplay_plane && allowed && seen != video_pictures) { seen = video_pictures; view->quickWindow()->update(); }
     web_beat();
     if (web_shown != (web_open && last.layoutState == 4 && !shown && web_state >= WEB_LOADING)) show();
     if (web_shown && allowed && web_seen != web_picture()) { web_seen = web_picture(); view->quickWindow()->update(); }
@@ -238,7 +238,7 @@ private:
     const u16 *url = 0, *title = 0;
     unsigned text = web_text(&url, &title);
     if (text != web_words && url) { web_words = text; set_text("webUrl", url); set_text("webTitle", title); }
-    set("car", carplay_link); set("size", carplay_size); set("live", carplay_live);
+    set("car", carplay_link); set("size", carplay_size); set("under", carplay_plane); set("live", carplay_live);
   }
 
   void watch()

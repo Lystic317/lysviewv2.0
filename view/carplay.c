@@ -13,8 +13,9 @@
  * is compared with those by a checksum; with any other, this does nothing. */
 #include "unit.h"
 #include "h264.h"
+#include "graph30.h"
 
-volatile int carplay_link, carplay_size, carplay_live, carplay_x, carplay_y, carplay_w, carplay_h;
+volatile int carplay_plane, carplay_link, carplay_size, carplay_live, carplay_x, carplay_y, carplay_w, carplay_h;
 static volatile int wanted, full, new_size, presses, ending;      /* from the page. ending 1: the app is being closed, 2: all is put back */
 
 /* ---- DiPO.exe's memory. It is always loaded at 0x10000 ---- */
@@ -239,6 +240,8 @@ static u32 told_first(u32 client)
 /* ---- what is going on in DiPO.exe ---- */
 static struct { u32 settings, told, screen, input, session, status, owner, stream; } is;
 static const u32 unit_size[6] = { 748, 480, 134, 86, 8, 60 }, our_size[6] = { FULL_W, FULL_H, 134, 153, 8, 30 };      /* 748 pixels are 134 mm */
+static int no_plane;                                   /* 1: the unit's own decoder has failed in this run, or the file data\software is there: the processor does it */
+static int hardware(void) { return unit && unit->dll && !no_plane; }      /* an IHU 3.0's filters are to show the picture */
 
 /* The first iPhone after the unit's start is told the size in the settings, which is then noted down for all that follow. From then on the
  * settings only scale touches, so they have to be what the connected iPhone has. */
@@ -266,6 +269,11 @@ static int sizes(void)                                 /* does what the page has
   u32 v[6], t[4];
   int wish = new_size, alone = is.session <= 1 || !is.told;      /* no iPhone, or none has been told a size yet, though the first may be connecting */
   if (!is.settings || !peek(is.settings, v, sizeof v)) return 0;
+  if (unit->dll && is.told && peek(is.told + 0x18, t, sizeof t) && size_in(t, 4) < 0) {      /* a 3.0 has not written there yet: it may be anything */
+    static u32 unknown;
+    if (unknown != is.told) { unknown = is.told; LOGE("[car] what iPhones are told is not a size we know, left alone: %x: %x %x %x %x", is.told, t[0], t[1], t[2], t[3]); }
+    return size_in(v, 6) > 0 ? 3 : 0;                  /* what is wished for stays so, until it has been written */
+  }
   int has = size_in(v, 6), next = is.told && peek(is.told + 0x18, t, sizeof t) ? size_in(t, 4) : has;      /* this iPhone, the next one */
   if (has < 0 || next < 0) {
     if (!wish) return 0;
@@ -329,21 +337,38 @@ static int taken;
 static const u8 no = 0;
 static u32 said;                                       /* what the menu itself said last */
 
-static int wait_status(u32 v, u32 from)                /* a call is only noted down; its one thread for all of this comes to it later. Neither of the two: the menu spoke */
+#define NOT_TAKEN_IN 0xFFFFFFFFu
+static u32 wait_status(u32 v, u32 from)                /* a call is only noted down; its one thread for all of this comes to it later. Gives v, or what the menu said meanwhile, or NOT_TAKEN_IN */
 {
   u32 t = GetTickCount(), is_now = from;
   for (; GetTickCount() - t < 3000; Sleep(5)) {
     is_now = word(STATUS);
-    if (is_now == v) { LOG("[car] %u taken in after %u ms", v, GetTickCount() - t); return 1; }
+    if (is_now == v) { LOG("[car] %u taken in after %u ms", v, GetTickCount() - t); return v; }
     if (is_now != from) break;
   }
   LOGE("[car] %u is not taken in; it is %u", v, is_now);
-  return 0;
+  return is_now != from ? is_now : NOT_TAKEN_IN;
+}
+
+/* What the menu says right before we do is noted down first, and ours then wipes it out. If it was the camera, nobody would know any more that it is on:
+ * so the menu's word is put back once ours has been taken in. Only for the unit's own filters, as the camera has the same video surface as they. */
+static void menu_was_first(u32 ours, u32 menu)
+{
+  if (!carplay_plane) return;
+  for (u32 t = GetTickCount(); GetTickCount() - t < 1000; Sleep(5)) {
+    if (word(STATUS) != ours) continue;
+    LOG("[car] the menu's %u is put back", menu);
+    poke_word(STATUS, menu);
+    return;
+  }
 }
 
 static int car_takes(void)                             /* the menu says that something else is on the screen; that is news, as CarPlay is noted as what it said last */
 {
-  int ok = poke_word(STATUS, SAID_CARPLAY) && say(SAID_OTHER) && wait_status(SAID_OTHER, SAID_CARPLAY);
+  if (!poke_word(STATUS, SAID_CARPLAY) || !say(SAID_OTHER)) return 0;
+  u32 in = wait_status(SAID_OTHER, SAID_CARPLAY);
+  int ok = in == SAID_OTHER;
+  if (!ok && in != NOT_TAKEN_IN) menu_was_first(SAID_OTHER, in);
   if (ok && word(STATUS) == SAID_OTHER) poke_word(STATUS, said);      /* anything else is the menu's own word, and stays. Not taken in yet: it has to be news still when it is */
   return ok;
 }
@@ -367,15 +392,19 @@ static int let_go(void)                                /* 0: it failed, and the 
   }
   Sleep(500);                                          /* the phone's answer to that must not come after our question */
   if (peek(is.screen + unit->terms, t, sizeof t)) LOG("[car] the phone may take it now: %u, %u, taking %u; owner %u", t[0], t[1], t[2], word(is.screen + 0x1C));
-  return 1;
+  else return !carplay_plane;
+  if (t[2] != NEVER || !carplay_plane) return 1;
+  LOGE("[car] it still may not: something came in between, the camera for one, and is not noted any more. Not asked again without a tap");
+  return 0;
 }
 
 /* As the screen is already noted as the phone's, DiPO.exe asks the phone but does not ask the menu to switch to its own CarPlay page,
  * which would end this one. Then its note of what the menu said is put back, so that the menu's next word counts as news. */
-static int take(void)
+static int take(void)                                  /* 0: it failed. 1, and nothing taken: the menu has said something else, and worker() begins anew */
 {
   static const u8 yes = 1;
   said = is.status;
+  if (word(STATUS) != said) return 1;                  /* that was up to 250 ms old. let_go() writes there, and the camera's word must not be lost */
   int may = let_go();
   if (ending || word(STATUS) != said) return 1;        /* the menu has said something since: worker() begins anew */
   if (!may) return 0;
@@ -384,7 +413,10 @@ static int take(void)
   if (!is.screen || !poke_word(is.screen + 0x1C, OWNER_PHONE)) return 0;
   if (!poke_word(ASK_KIND, 0) || !poke(ASK_NOT, &no, 1) || !poke(ASK, &yes, 1) || !say(SAID_CARPLAY)) { poke(ASK, &no, 1); poke_word(is.screen + 0x1C, is.owner); return 0; }
   taken = 1;
-  if (!wait_status(SAID_CARPLAY, said)) return word(STATUS) != said;      /* 1: the menu was faster, and worker() sees it */
+  u32 in = wait_status(SAID_CARPLAY, said);
+  if (in == NOT_TAKEN_IN) return 0;
+  if (carplay_plane && in == SAID_CARPLAY && word(is.screen + 0x1C) == 1) in = SAID_CAMERA;      /* both came at once, and the car has borrowed the screen. A call does too, and is waited for in the same way */
+  if (in != SAID_CARPLAY) { menu_was_first(SAID_CARPLAY, in); taken = 0; return 1; }      /* the menu was faster: the car has the screen */
   poke_word(STATUS, said);
   is.status = said;
   return 1;
@@ -494,6 +526,7 @@ static void show_picture(u32 n, u32 now)
   if (!i.starts || i.bad) { if (odd++ < 5) { char h[80]; LOGE("[ring] %u bytes that are no H.264: %s", n, hex_text(h, sizeof h, picture, n, 16)); } return; }
   count.pictures++; count.bytes += n; came = now;
   if (n > count.most) count.most = n;
+  if (carplay_plane && is.status == SAID_CAMERA) return;      /* no filters are opened beside the camera: it has the same video surface */
   if (i.sps) {
     h264_sps s;
     char h[200];
@@ -502,7 +535,8 @@ static void show_picture(u32 n, u32 now)
     if (s.width != stream_is.width || s.height != stream_is.height || !carplay_w) {
       stream_is = s;
       LOG("[ring] the phone sends %dx%d, profile %d, level %d", s.width, s.height, s.profile, s.level);
-      video_start((s.width + 15) & ~15, (s.height + 15) & ~15, 0, 0, s.width, s.height);      /* whole blocks, of which the last ones are cut off */
+      int block = carplay_plane ? 0 : 15;              /* whole blocks, of which the last ones are cut off. The unit's filters are told the size as it is */
+      video_start((s.width + block) & ~block, (s.height + block) & ~block, 0, 0, s.width, s.height);
       carplay_x = FULL_X + (FULL_W - s.width) / 2; carplay_y = FULL_Y + (FULL_H - s.height) / 2; carplay_h = s.height; carplay_w = s.width;
     }
     need_key = 0;
@@ -541,7 +575,7 @@ static void read_ring(u32 now)
     if (n != 8) show_picture(n, now);
   }
   was_behind = (ring->put - at + RING) % RING;
-  if (ring->used > RING / 2 && now - got_moved > 1000 && was_behind < RING / 4 && !WaitForSingleObject(ring_lock, 20)) {
+  if (ring->used > RING / 2 && now - got_moved > (carplay_plane && (count.freed || graph30_alone()) ? 100u : 1000u) && was_behind < RING / 4 && !WaitForSingleObject(ring_lock, 20)) {
     ring->got = ring->put; ring->used = 0;             /* the unit's player does not read: the writer would wait for it, half a second for each picture */
     SetEvent(ring_event);
     ReleaseMutex(ring_lock);
@@ -580,22 +614,56 @@ static void first_size(void)
   new_size = 1;
 }
 
+static void put_back(void)                             /* the app ends: the unit gets its own size */
+{
+  u32 t[4];
+  int size = carplay_size;
+  if (!size && !unit->dll) return;
+  new_size = 0;                                        /* look() would still fulfil a wish */
+  if (!look()) return;
+  if (is.told && (!unit->dll || (peek(is.told + 0x18, t, sizeof t) && size_in(t, 4) > 0))) set_told(0);      /* a 3.0 tells the next iPhone so even if none is there now */
+  if (size && is.settings) set_settings(0);
+  log_sync();
+}
+
+/* ---- the picture's place on the video plane, which has to be known before the first picture can come: from the page's thread, when the app's place
+ * changes, and from ours, when the picture's does ---- */
+static lock placing;
+static void place_plane(void)
+{
+  static int x, y, w, h;
+  if (!carplay_plane) return;
+  lock_in(&placing);
+  int to_w = full && carplay_live > 0 && !ending ? carplay_w : 0, to_h = to_w ? carplay_h : 0, to_x = to_w ? carplay_x : 0, to_y = to_w ? carplay_y : 0;
+  if (to_x != x || to_y != y || to_w != w || to_h != h) graph30_place(x = to_x, y = to_y, w = to_w, h = to_h);
+  lock_out(&placing);
+}
+static void picture_away(void) { carplay_w = 0; place_plane(); video_stop(); }      /* its place first: filters that are just opening would still put it up */
+static void by_processor(void)                         /* the unit's own filters cannot show it: from now on the program decodes it itself */
+{
+  LOGE("[car] the unit's own decoder cannot be used: the processor does it until the app is opened again");
+  no_plane = 1; picture_away(); carplay_plane = 0; video_failed = 0;
+  give_back(); carplay_live = LIVE_ASKED;
+}
+static u32 on_screen(void) { return carplay_plane ? video_pictures : screen_drawn; }      /* how many pictures have been: the video plane draws by itself */
+
 /* ---- the thread that does all this ---- */
 static void end_live(int how)
 {
-  LOG("[car] end (%d): %u pictures, %u key pictures, %u kB, the largest %u bytes, emptied %u times; decoded %u, drawn %u", how, count.pictures, count.keys, count.bytes >> 10, count.most, count.freed, video_pictures, screen_drawn);
+  LOG("[car] end (%d): %u pictures, %u key pictures, %u kB, the largest %u bytes, emptied %u times; decoded %u, drawn %u", how, count.pictures, count.keys, count.bytes >> 10, count.most, count.freed, video_pictures, on_screen());
   if (gate.hidden) LOG("[ring] the unit's player: %u pictures kept from it, %u times it was faster", gate.hidden, gate.slipped);
   gate.hidden = gate.slipped = 0;
   give_back();
   if (area_was[2]) place_touches(area_was);
-  video_stop();
-  carplay_w = 0; memset(&stream_is, 0, sizeof stream_is); memset(&count, 0, sizeof count);
+  picture_away();
+  memset(&stream_is, 0, sizeof stream_is); memset(&count, 0, sizeof count);
   carplay_live = how;
 }
 
 static DWORD worker(void *unused)
 {
-  u32 looked = 0, listed = 0, changed = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, reported = 0;
+  enum { SILENT_MS = 3000, FIRST_PICTURE_MS = 8000, OPENING_MOST_MS = 30000, COVERED_MOST_MS = 60000 };      /* pictures come and none is decoded; by the unit's filters longer for the first one, as graph30.c gives a silent decoder up itself; and joining them is waited for */
+  u32 asked_at = 0, covered_at = 0, looked = 0, listed = 0, changed = 0, since = 0, tries = 0, decoded = 0, decoded_at = 0, given = 0, reported = 0;
   int ready = 0, state = 0;
   (void)unused;
   touch_stack(8);
@@ -603,15 +671,17 @@ static DWORD worker(void *unused)
     u32 now = GetTickCount();
     if (trying && (ending || (int)(now - trying) > SETTLE_MS)) { trying = 0; DeleteFileW(kept(L"full-try")); }
     if (ending) {                                      /* the unit's own CarPlay page comes next, perhaps: it needs the unit's size */
-      if (ready && carplay_size && look()) { if (is.told) set_told(0); set_settings(0); log_sync(); }
+      if (ready) put_back();
       if (state) end_live(LIVE_NO);                    /* before the program may end: a call to DiPO.exe that is left half done stops it for good */
       ending = 2;
       return 0;
     }
     if (ready && now - listed > 2000) { listed = now; programs(); }
     int go = wanted && full;
+    if (state && carplay_plane) { video_beat(); place_plane(); }
     if (now - looked >= (state || !ready ? 40u : 250u)) {
       looked = now;
+      graph30_tidy();                                  /* nothing, unless a picture had to be left on the display */
       static u32 searched;
       if (!ready) {
         if (searched && now - searched < 2000) continue;
@@ -622,6 +692,7 @@ static DWORD worker(void *unused)
         LOG("[car] DiPO.exe is process %x, handle %x, error %u", dipo_id, (u32)dipo, dipo ? 0 : GetLastError());
         carplay_link = dipo ? known() : LINK_CLOSED;
         ready = carplay_link > 0;
+        if (ready && unit->dll) { graph30_check(); if (there(L"software")) no_plane = 1; }
         continue;
       }
       if (!look()) {
@@ -638,7 +709,9 @@ static DWORD worker(void *unused)
       if (!go) { if (carplay_live > 0) carplay_live = LIVE_NO; continue; }
       if (carplay_link != LINK_PHONE) continue;
       LOG("[car] CarPlay is to be shown; size %d", carplay_size);
-      tries = 0; changed = now - 1000; taken = 0;
+      tries = 0; changed = now - 1000; covered_at = now; taken = 0;
+      carplay_plane = hardware(); video_failed = 0;
+      LOG("[car] the pictures are decoded by %s", carplay_plane ? "the unit's own filters, which show them too" : unit->dll ? "the processor" : "the unit's decoder");
       carplay_live = LIVE_ASKED;
       if (!open_ring()) { wanted = 0; end_live(LIVE_NO_RING); continue; }
       state = 1;
@@ -648,16 +721,25 @@ static DWORD worker(void *unused)
     if (taken && is.status != said) {                  /* the menu shows something else: a call, the camera, a message. It has taken the screen back itself */
       LOG("[car] the menu now says %u, it said %u", is.status, said);
       taken = 0; tries = 0; changed = now;
+      if (carplay_plane) { picture_away(); need_key = 1; carplay_live = LIVE_ASKED; }      /* the picture is away before the camera comes, and new filters are made for it afterwards */
     }
+    int covered = carplay_plane && graph30_covered();  /* the camera, though the menu may say nothing of it: nothing is asked of the phone or the menu meanwhile */
+    if (!covered || is.status == SAID_CAMERA || is.status == SAID_CALL) covered_at = now;
+    else if (now - covered_at > COVERED_MOST_MS) { by_processor(); tries = 0; covered = 0; changed = now; continue; }
+    if (covered) changed = now;
     /* if the menu said "CarPlay" last and this page is there all the same for three seconds, that is out of date */
     if (!taken && (is.status == SAID_MEDIA || is.status == SAID_OTHER ? now - changed > 500 : is.status == SAID_CARPLAY && now - changed > 3000)) {
+      if (tries >= 3 && carplay_plane && count.pictures) { by_processor(); tries = 0; changed = now; continue; }      /* the iPhone did send some */
       if (tries++ >= 3 || !take()) { LOGE("[car] given up after %u tries", tries); int how = tries > 3 ? LIVE_NO_PICTURE : LIVE_NO_ANSWER; wanted = 0; state = 0; end_live(how); continue; }
-      since = decoded_at = GetTickCount(); decoded = video_pictures; need_key = 1; lost = 0; given = count.pictures;
+      if (!taken) { tries = 0; looked = 0; changed = GetTickCount(); continue; }      /* the menu spoke meanwhile. That was no try, and its word is looked at first */
+      since = decoded_at = asked_at = GetTickCount(); decoded = video_pictures; need_key = 1; lost = 0; given = count.pictures;
       continue;
     }
     if (is.status == SAID_CAMERA || is.status == SAID_CALL) changed = now;      /* half a second after it ends */
     read_ring(now);
     if (!taken) continue;
+    if (covered) { since = decoded_at = now; decoded = video_pictures; given = count.pictures; continue; }
+    if (carplay_plane && video_opening && now - asked_at < OPENING_MOST_MS) { since = decoded_at = now; given = count.pictures; }
 
     if (video_pictures != decoded) { decoded = video_pictures; decoded_at = now; given = count.pictures; carplay_live = LIVE_YES; if (now - since > (unit->dll ? 5000u : 20000u)) tries = 0; }      /* a 3.0 may be too slow for a while, and is not given up for that */
     if (carplay_w) {
@@ -666,16 +748,22 @@ static DWORD worker(void *unused)
     }
     if (now - reported > (now - since < 20000 ? 1000u : 10000u)) {
       reported = now;
-      LOGD("[ring] %u pictures, %u kB, the largest %u; decoded %u, drawn %u; used %u, %u kept from the unit's player; %u MB free", count.pictures, count.bytes >> 10, count.most, video_pictures, screen_drawn, ring->used, gate.hidden, free_memory());
+      LOGD("[ring] %u pictures, %u kB, the largest %u; decoded %u, drawn %u; used %u, %u kept from the unit's player; %u MB free", count.pictures, count.bytes >> 10, count.most, video_pictures, on_screen(), ring->used, gate.hidden, free_memory());
+    }
+    if (video_failed && carplay_plane) {
+      by_processor(); tries = 0; changed = now;
+      continue;
     }
     if (video_failed) { wanted = 0; state = 0; end_live(LIVE_NO_DECODER); continue; }
     if (is.owner == OWNER_CAR && decoded_at != since && now - since > 1500) { LOG("[car] the phone has given the screen back"); wanted = 0; state = 0; end_live(LIVE_NO); continue; }
     /* it begins anew where a key picture is needed: the phone sends one only at the start */
-    const char *why = lost ? "a piece is missing" : decoded_at != since && !is.stream && is.owner == OWNER_PHONE ? "the stream has ended, though nobody else wants the screen" : decoded_at == since && now - since > 12000 ? "no picture came" : video_broken && carplay_w && now - decoded_at > (tries > 1 ? 3000u : 300u) ? "a picture was broken" : count.pictures - given > 20 && now - decoded_at > 3000 ? "pictures come, but none can be decoded" : 0;
+    const char *why = lost ? "a piece is missing" : decoded_at != since && !is.stream && is.owner == OWNER_PHONE ? "the stream has ended, though nobody else wants the screen" : decoded_at == since && now - since > 12000 ? "no picture came" : video_broken && carplay_w && now - decoded_at > (tries > 1 ? 3000u : 300u) ? "a picture was broken"
+      : carplay_plane && carplay_w && graph30_wants_key() && now - decoded_at > (tries > 1 ? 3000u : 300u) ? "the decoder waits for a whole picture"
+      : count.pictures - given > 20 && now - decoded_at > (carplay_plane && decoded_at == since ? FIRST_PICTURE_MS : SILENT_MS) ? "pictures come, but none can be decoded" : 0;
     if (why) {
       LOGE("[car] once more: %s; the last picture came %u ms ago, %u MB free", why, now - came, free_memory());
-      video_stop();                                    /* what still waits for the decoder is of the old stream */
-      give_back(); changed = now; carplay_w = 0; carplay_live = LIVE_ASKED;
+      picture_away();                                  /* what still waits for the decoder is of the old stream */
+      give_back(); changed = now; carplay_live = LIVE_ASKED;
     }
   }
   return 0;
@@ -754,9 +842,15 @@ static DWORD fingers(void *unused)
   return 0;
 }
 
-void carplay_start(void) { first_size(); thread_start("carplay", worker, 0, 128 * 1024, 249); thread_start("fingers", fingers, 0, 0, 249); }
+void carplay_start(void) { lock_init(&placing); first_size(); thread_start("carplay", worker, 0, 128 * 1024, 249); thread_start("fingers", fingers, 0, 0, 249); }
 void carplay_resize(void) { new_size = 1; }
 void carplay_show(int on) { if (on && carplay_live < 0) carplay_live = LIVE_NO; wanted = on; }
-void carplay_full(int on) { full = on; }
+void carplay_full(int on) { full = on; place_plane(); }
 void carplay_press(void) { presses++; }
-void carplay_end(void) { ending = 1; for (int i = 0; i < 550 && ending != 2; i++) Sleep(20); }      /* DiPO.exe can take five seconds, twice */
+void carplay_end(void)
+{
+  ending = 1;
+  place_plane();                                       /* the picture goes at once */
+  for (int i = 0; i < 550 && ending != 2; i++) Sleep(20);      /* DiPO.exe can take five seconds, twice */
+  video_closed();
+}

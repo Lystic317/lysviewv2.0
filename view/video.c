@@ -7,9 +7,12 @@
  *
  *   carplay.c -> queue -> [decoder thread] -> one or two threads that decode -> the drawing thread, straight from the decoder's memory
  *
+ * unless carplay_plane says that the unit's own filters are to decode the pictures and show them too: then they go to graph30.c.
+ *
  * The parameter numbers and structures were read out of the unit's DLLs. Structures are arrays of 32-bit words here. */
 #include "unit.h"
 #include "h264.h"
+#include "graph30.h"
 #include "../ihu/h264/h264.h"
 
 enum { STATE_LOADED = 1, STATE_IDLE = 2, STATE_RUN = 3, CMD_STATE = 0 };
@@ -32,17 +35,19 @@ typedef struct omx {                                   /* OMX_COMPONENTTYPE */
 typedef char omx_check[__builtin_offsetof(omx, command) == 0x14 && __builtin_offsetof(omx, allocate) == 0x38 && __builtin_offsetof(omx, empty) == 0x40 ? 1 : -1];
 
 /* ---- what is asked for ---- */
-static struct { int w, h, x, y, cw, ch; } want, now;       /* now: what the open decoder was opened for */
+static struct { int w, h, x, y, cw, ch, plane; } want, now;       /* now: what the open decoder was opened for */
 static volatile int asked, wanted;                     /* asked: counts video_start and video_stop; wanted: 1 after a start */
 static lock lk;
-static HANDLE work, room, state_event, filled_event;
+static HANDLE work, room, state_event, filled_event, shut_event, decoder_is;
+static volatile int shut_for;                          /* up to which of `asked` the decoder has been closed */
 volatile unsigned video_pictures;
 volatile int video_failed, video_broken;
 
 /* ---- the queue from carplay.c ---- */
-#define SLOTS 24
+enum { SLOTS = 96, SLOTS_SOFT = 24 };                  /* 96: three seconds, for graph30.c: ending the unit's own player and joining the filters takes a while */
 static struct { u8 *p; u32 n, cap, ts; int config; } slot[SLOTS];
 static u32 slot_in, slot_out, slots_full;
+static u32 slots = SLOTS_SOFT, slot_step = 65536;      /* the step: with 96 of them, 16384, as most pictures are far smaller */
 static u32 in_use = SLOTS;                             /* the slot the decoder reads; SLOTS: none */
 
 /* ---- the pictures ---- */
@@ -64,14 +69,14 @@ static h264_picture got_now[H264_WORKERS], next_one, on_screen;      /* of the o
 void video_push(const u8 *p, u32 n, u32 ts, int config)
 {
   lock_in(&lk);
-  if (slot_in - slot_out >= SLOTS || slot_in % SLOTS == in_use || !wanted) {
+  if (slot_in - slot_out >= slots || slot_in % slots == in_use || !wanted) {
     if (slots_full++ < 5) LOGE("[video] a picture is lost: %s", wanted ? "the decoder does not keep up" : "nothing is started");
     lock_out(&lk);
     return;
   }
-  u32 i = slot_in % SLOTS;
+  u32 i = slot_in % slots;
   if (slot[i].cap < n + H264_PADDING) {
-    u32 cap = (n + H264_PADDING + 65535) & ~65535u;
+    u32 cap = (n + H264_PADDING + slot_step - 1) & ~(slot_step - 1);
     if (slot[i].p) ihu_free(slot[i].p);
     slot[i].p = ihu_alloc(cap);
     slot[i].cap = slot[i].p ? cap : 0;
@@ -82,7 +87,54 @@ void video_push(const u8 *p, u32 n, u32 ts, int config)
   SetEvent(work);
 }
 
-int video_room(void) { return SLOTS - (int)(slot_in - slot_out); }
+/* ---- the unit's own filters: graph30.c does it all ---- */
+volatile int video_opening;
+static volatile int plane_open, plane_ever, plane_for;  /* the filters are joined; they were asked for in this run; for which of `asked` */
+static unsigned plane_seen, rate_seen;
+static u32 rate_from;
+
+int video_room(void)
+{
+  int free = (int)(slots - (slot_in - slot_out));
+  if (plane_open) { int there = graph30_room(); if (there < free) free = there; }
+  return free;
+}
+void video_beat(void)
+{
+  if (!plane_open) return;
+  lock_in(&lk);
+  if (plane_open) {
+    unsigned shown = graph30_shown();
+    int state = graph30_state();
+    u32 t = GetTickCount();
+    video_pictures += shown - plane_seen; plane_seen = shown;
+    if (shown && !rate_seen) { rate_seen = shown; rate_from = t; }
+    if (shown - rate_seen >= 300 && t != rate_from) {
+      LOG("[video] the unit's decoder: %u pictures shown in %u ms; %d wait for it", shown - rate_seen, t - rate_from, graph30_waiting());
+      rate_seen = shown; rate_from = t;
+    }
+    if ((state == G30_FAILED || state == G30_HUNG) && !video_failed && plane_for == asked) { video_failed = 1; LOGE("[video] there will be no picture: %s", graph30_error()); }
+  }
+  lock_out(&lk);
+}
+static int open_plane(int number)                      /* 1: the filters are joined; 0: they cannot be; -1: the car has a picture of its own up, the camera's for one */
+{
+  u32 t = GetTickCount();
+  video_opening = plane_ever = 1;
+  int r = graph30_open(now.w, now.h, now.x, now.cw, FULL_W, FULL_H);
+  lock_in(&lk); plane_seen = rate_seen = 0; plane_for = number; plane_open = r > 0; lock_out(&lk);
+  video_opening = r < 0;                               /* it goes on waiting */
+  if (r > 0) LOG("[video] joining the unit's filters took %u ms; %u pictures wait", GetTickCount() - t, slot_in - slot_out);
+  if (!r) { LOGE("[video] the unit's filters do not join: %s", graph30_error()); graph30_close(); }      /* what was made of them goes */
+  return r;
+}
+static void shut_plane(void)
+{
+  if (!plane_open) return;
+  video_beat();                                        /* the last ones count too */
+  lock_in(&lk); plane_open = 0; lock_out(&lk);
+  if (!graph30_close()) LOGE("[video] the unit's filters do not let go: %s", graph30_error());
+}
 
 /* ---- the decoder ---- */
 static struct {
@@ -140,6 +192,8 @@ static void show_port(const char *when, const u32 *p)
 
 static int shut(void)
 {
+  shut_plane();
+  video_opening = 0;
   if (soft && h264_most) { LOG("[video] closing the decoder, %u pictures were given to it, %u kB; it had %u kB of memory at most", fed, fed_bytes >> 10, h264_most >> 10); h264_close(); h264_most = 0; }
   if (!dec) return 0;
   LOG("[video] closing the decoder, %u pictures were given to it, %u kB", fed, fed_bytes >> 10);
@@ -279,7 +333,8 @@ static DWORD decoder(void *unused)
 {
   static u8 config[1024 + H264_PADDING];
   u32 config_n = 0, config_all = 0;
-  int seen = 0, open = 0, bad = 0, again = 0;
+  enum { BUSY_MOST = 15 };                             /* seconds. A camera is over by then, or the menu has said that it is on, which ends this */
+  int seen = 0, open = 0, bad = 0, again = 0, busy = 0;
   (void)unused;
   touch_stack(16);
   for (;;) {
@@ -288,19 +343,26 @@ static DWORD decoder(void *unused)
       seen = asked;
       shut();
       video_broken = 0;
-      config_n = config_all = 0; open = 0; bad = 0;
+      config_n = config_all = 0; open = 0; bad = busy = 0;
       lock_in(&lk);
       if (!wanted) { newest = showing = -1; let_go_of(&next_one); slot_out = slot_in; }
       lock_out(&lk);
+      shut_for = seen; SetEvent(shut_event);
     }
     while (wanted && seen == asked) {
       u32 i, have;
-      lock_in(&lk); have = slot_in - slot_out; i = slot_out % SLOTS; in_use = have ? i : SLOTS; lock_out(&lk);
+      lock_in(&lk); have = slot_in - slot_out; i = slot_out % slots; in_use = have ? i : SLOTS; lock_out(&lk);
       if (!have) break;
       if (!open) {
         lock_in(&lk); now = want; lock_out(&lk);
-        open = open_decoder(now.w, now.h) ? 1 : -1;
-        if (open < 0) { LOGE("[video] there will be no picture"); video_failed = 1; shut(); }
+        thread_priority(decoder_is, now.plane || !soft ? 246 : 251);      /* on the processor it takes long, and the unit's own threads go first */
+        if (now.plane) {
+          int r = open_plane(seen);
+          if (r < 0 && ++busy > BUSY_MOST) { LOGE("[video] the car has kept the display for %d seconds", BUSY_MOST); r = 0; }
+          if (r < 0) { lock_in(&lk); in_use = SLOTS; lock_out(&lk); Sleep(1000); continue; }      /* what has come waits, and so does the ring */
+          open = r ? 1 : -1;
+        } else open = open_decoder(now.w, now.h) ? 1 : -1;
+        if (open < 0) { LOGE("[video] there will be no picture"); lock_in(&lk); if (seen == asked) video_failed = 1; lock_out(&lk); shut(); }
       }
       if (slot[i].config) {
         char h[200];
@@ -308,7 +370,11 @@ static DWORD decoder(void *unused)
         if (slot[i].n <= sizeof config - H264_PADDING) { memcpy(config, slot[i].p, slot[i].n); memset(config + slot[i].n, 0, H264_PADDING); config_n = config_all = slot[i].n; } else LOGE("[video] settings too large");
       } else if (open > 0) {
         if (fed < 3 || slot[i].n > 200000) { char h[80]; LOGD("[video] picture %u, %u bytes, time %u: %s", fed, slot[i].n, slot[i].ts, hex_text(h, sizeof h, slot[i].p, slot[i].n, 16)); }
-        if (soft) {
+        if (now.plane) {
+          if (config_n) graph30_give(config, config_n);
+          graph30_give(slot[i].p, slot[i].n);
+          config_n = 0; fed++;
+        } else if (soft) {
           if (config_n) decode(config, config_n);
           config_n = 0;
           if (decode(slot[i].p, slot[i].n)) again = 0;
@@ -509,9 +575,9 @@ int video_take(video_picture *o)
   int there = 0;
   if (!work) return 0;
   lock_in(&lk);
-  if (soft) {
+  if (soft || want.plane) {
     o->fresh = next_one.of != 0;
-    if (o->fresh || !wanted) { let_go_of(&on_screen); on_screen = next_one; next_one.of = 0; }
+    if (o->fresh || !wanted || want.plane) { let_go_of(&on_screen); on_screen = next_one; next_one.of = 0; }
     if (on_screen.of) { const h264_picture *p = &on_screen; o->y = p->y; o->u = p->u; o->v = p->v; o->row = p->y_row; o->uv_row = p->uv_row; o->w = p->w; o->h = p->h; there = 1; }
   } else if (newest >= 0) {
     o->fresh = is_fresh || showing != newest; is_fresh = 0; showing = newest;
@@ -525,10 +591,10 @@ static void threads(void)
 {
   if (work) return;
   lock_init(&lk);
-  room = CreateEventW(0, 0, 0, 0); state_event = CreateEventW(0, 0, 0, 0); filled_event = CreateEventW(0, 0, 0, 0); work = CreateEventW(0, 0, 0, 0);
+  room = CreateEventW(0, 0, 0, 0); state_event = CreateEventW(0, 0, 0, 0); filled_event = CreateEventW(0, 0, 0, 0); shut_event = CreateEventW(0, 0, 0, 0); work = CreateEventW(0, 0, 0, 0);
   HANDLE own = LoadLibraryW(L"libomxr_core.dll");
   if (!own) { soft = 1; LOG("[video] the unit has no libomxr_core.dll: it is decoded on the processor"); look_for_cores(); }
-  thread_start("decoder", decoder, 0, 256 * 1024, soft ? 251 : 246);      /* on the processor it takes long, and the unit's own threads go first */
+  decoder_is = thread_start("decoder", decoder, 0, 256 * 1024, 251);
   thread_start("pictures", taker, 0, 128 * 1024, 246);
 }
 
@@ -536,7 +602,8 @@ void video_start(int w, int h, int x, int y, int cw, int ch)
 {
   threads();
   lock_in(&lk);
-  want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch;
+  want.w = w; want.h = h; want.x = x; want.y = y; want.cw = cw; want.ch = ch; want.plane = carplay_plane;
+  slots = want.plane ? SLOTS : SLOTS_SOFT; slot_step = want.plane ? 16384 : 65536;      /* none is filled now */
   slot_out = slot_in; slots_full = 0; video_failed = video_broken = 0; wanted = 1; asked++;
   lock_out(&lk);
   SetEvent(work);
@@ -547,4 +614,15 @@ void video_stop(void)
   if (!work) return;
   lock_in(&lk); wanted = 0; asked++; lock_out(&lk);
   SetEvent(work);
+}
+
+void video_closed(void)                                /* the app ends: comes back once the filters are gone and the display is as it was. The time is only for one that hangs */
+{
+  if (!plane_ever) { if (graph30_covered()) graph30_end(); return; }      /* of the run before, and still not taken away */
+  video_stop();
+  u32 t = GetTickCount();
+  while (shut_for != asked && GetTickCount() - t < 11000) WaitForSingleObject(shut_event, 50);      /* opening is not broken off */
+  if (shut_for != asked) LOGE("[video] the decoder does not close");
+  if (!graph30_end()) LOGE("[video] the display may not be as it was: %s", graph30_error());
+  LOG("[video] closed after %u ms", GetTickCount() - t);
 }

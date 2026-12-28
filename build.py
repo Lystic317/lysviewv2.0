@@ -4,6 +4,7 @@
   python build.py            build/pkg: the app folder as it sits on the unit
   python build.py usb <XX>   the same, then build/usb: the VBF for a USB stick. XX: two capital letters,
                              higher than any that were installed before
+  python build.py fake30     build/fake30/pkg, for tests/test_unit.py: a stand-in takes the place of view/graph30.c
 
 Needs `pip install ziglang pillow certifi`."""
 import glob
@@ -24,7 +25,8 @@ import manifest  # noqa: E402
 import toolchain  # noqa: E402
 
 SDK = os.path.join(HERE, "ihu", "openihu")
-OUT = os.path.join(HERE, "build")
+FAKE30 = sys.argv[1:] == ["fake30"]
+OUT = os.path.join(HERE, "build", *["fake30"] * FAKE30)
 PKG = os.path.join(OUT, "pkg")
 CONF = manifest.read_conf(os.path.join(HERE, "app.conf"))
 
@@ -78,7 +80,8 @@ def program():
         objdir = os.path.join(OUT, os.path.basename(folder))
         shutil.rmtree(objdir, ignore_errors=True)
         os.makedirs(objdir)
-        c = compile_all(tc.cc, flags, sorted(glob.glob(folder + "/*.c")) + more, objdir)
+        mine = [os.path.join(HERE, "tests", "fake_graph30.c") if FAKE30 and os.path.basename(f) == "graph30.c" else f for f in sorted(glob.glob(folder + "/*.c"))]
+        c = compile_all(tc.cc, flags, mine + more, objdir)
         cxx = compile_all(tc.cxx, flags + tc.cxxflags, sorted(glob.glob(folder + "/*.cpp")), objdir)
         exes.append(tc.link(exe, c + cxx + (ff if folder == view else []), ["coredll", libs]))
     return exes
@@ -222,7 +225,7 @@ def usb(letters):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (1, 3) or sys.argv[1:2] not in ([], ["usb"]) or (sys.argv[1:] and not re.fullmatch("[A-Z]{2}", sys.argv[2])):
+    if not FAKE30 and (len(sys.argv) not in (1, 3) or sys.argv[1:2] not in ([], ["usb"]) or (sys.argv[1:] and not re.fullmatch("[A-Z]{2}", sys.argv[2]))):
         sys.exit(__doc__)
     package()
-    if sys.argv[1:]: usb(sys.argv[2])
+    if sys.argv[2:]: usb(sys.argv[2])

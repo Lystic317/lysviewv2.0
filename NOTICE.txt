@@ -16,6 +16,12 @@ On an IHU 3.0 the video is decoded by FFmpeg 7.1.6 (https://ffmpeg.org): GNU Les
 Its files are unmodified. What stands between them and Lysview (ihu/h264) is under the same licence, and partly made from FFmpeg's own files:
 each file says from which.
 
+On an IHU 3.0 the car's own decoder and its video plane are used by view/graph30.c, graph30.h (and tests/graph30_test.c, tests/test_graph30.py, tests/host30):
+by Salru13 and KxP for Android Auto+ (https://github.com/aaayd/SensusAndroidAutoPlus, GNU General Public License version 3), changed for CarPlay
+by mazzarin, who found how CarPlay's pictures get onto that decoder, showed it in a car and allowed Lysview to use it:
+https://github.com/nis057489/Sensus-CarPlay-Core/pull/1, whose notice says that aaayd has permitted their use there under version 2.
+That a stream 748 wide needs a decoder that is told 960 was found by sls13n (OpenIHU, MIT).
+
 No vehicle software, CarPlay implementation or Qt libraries are included.
 
 ca.pem is Mozilla's list of certificate authorities, as the Python package certifi has it: Mozilla Public License 2.0, https://mozilla.org/MPL/2.0/.
