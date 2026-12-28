@@ -817,6 +817,8 @@ enum { SILENT_FED = 10, SILENT_MS = 6000 };
 static void watch(u32 t)
 {
   if (!started || state != G30_READY || I.fed - up_fed < SILENT_FED || t - up_at <= SILENT_MS) return;
+  FENCE();
+  if (!gate) return;                                   /* hide() is just taking the picture away: `state` says so first */
   if (P.w == ODD_WIDTH && !I.decoded) { tell_true = !tell_true; LOG("[graph] nothing came out of the decoder: the next try tells it %s", tell_true ? "the true width" : "the other width"); }
   fail("pictures go into the decoder and none comes out", 0);
 }

@@ -16,9 +16,9 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 STORIES = ["show", "small", "menu", "jam", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "nosite", "replug", "handed", "nolist"]
-STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "plain", "plain@3.0"]              # the same with the other known unit, and its own: no decoder library
+STORIES += [s + "@3.0" for s in STORIES] + ["soft@3.0", "hurt@3.0", "lag@3.0", "late@3.0", "slow", "slow@3.0", "race", "race@3.0", "race2@3.0", "reverse@3.0", "reverse_call@3.0", "reverse_short@3.0", "reverse_twice@3.0", "reverse_end@3.0", "plain", "plain@3.0"]              # the same with the other known unit, and its own: no decoder library
 STORIES += [s + "@hw" for s in ("plane", "small", "menu", "jam", "playerless", "silent", "nothing", "gone", "stale", "other", "closed", "refused", "back", "busy", "leave", "own", "faster", "clock", "swipes", "broken", "early", "again", "web", "replug", "handed", "nolist",
-                                "late", "slow", "race", "race2", "covered", "coveredlong", "camerastream", "camerarace", "cameratwice", "camerafirst", "notjoined", "stops", "falls", "nokey", "opening", "taken_", "unseen", "coveredever", "coveredcall", "away", "strange", "wish")]      # a 3.0 whose own filters show the picture
+                                "late", "slow", "race", "race2", "covered", "coveredlong", "camerastream", "camerarace", "cameratwice", "camerafirst", "notjoined", "stops", "falls", "nokey", "opening", "taken_", "unseen", "coveredever", "coveredcall", "reverse", "reverse_call", "reverse_short", "reverse_twice", "reverse_end", "reverse_slow", "reverse_thrice", "reverse_given", "reverse_lost", "away", "strange", "wish")]      # a 3.0 whose own filters show the picture
 if len(sys.argv) < 2 or sys.argv[1] not in STORIES:
     with ThreadPoolExecutor(min(len(STORIES), os.cpu_count() or 1)) as pool:       # each story is a program of its own
         done = list(pool.map(lambda s: subprocess.run([sys.executable, __file__, s] + sys.argv[1:], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT), STORIES))
@@ -359,7 +359,9 @@ def on_call(_uc, at, _size, _):
         a, size = arg(1), arg(3); assert files[arg(0)] == "DiPO.exe"
         assert a >= (0xB8000 if MODEL else 0xC0000), "it writes into the code: %x" % a
         if Car.lives and STORY != "refused": Car.mem[a:a + size] = uc.mem_read(arg(2), size); Car.written.append((a, size)); w32(arg(4), size); r = 1
-        if Car.camera_at and Car.camera_at == {(Car.STATUS, 3): "poked", (Car.ASK, 1): "asked"}.get((a, Car.mem[a])): Car.camera_at = None; Car.event(lambda: Car.said(0))
+        if Car.camera_at and Car.camera_at == {(Car.STATUS, 3): "poked", (Car.ASK, 1): "asked"}.get((a, Car.mem[a])): Car.camera_at = None; w32(Car.QUEUE + 20, 0, 0); Car.event(lambda: Car.said(0))
+        if Car.camera_at is not None and Car.camera_at == {(Car.STATUS, 3): Car.OTHER, (Car.ASK, 1): 3}.get((a, Car.mem[a])):      # its word is in the queue, and DiPO.exe has not come to it
+            w32(Car.QUEUE + 20, 0, 0); soon_done.append((now + 30, lambda: Car.camera_at is None or (setattr(Car, "camera_at", None), Car.event(lambda: Car.said(0)))))
     elif n == "?NotifyTouchEvent@IPI_DiPO@@SA?AW4IPI_RESULT@@EPAKK@Z":
         assert Car.interface, "IPILib without its object: the program would end here"
         Car.name_finger(arg(0), u32(arg(1)), arg(2))
@@ -518,7 +520,7 @@ class Car:
         c.locked, c.waits, c.todo = False, False, []; c.hum()
         w32(c.LISTED + 0x80, 9)
         for i in range(9): wput(c.LISTED + 0x88 + 128 * i, "DIPO" if i == 7 else "PROGRAM%d" % i); wput(c.LISTED + 0x1488 + 128 * i, "EVHANDLER_EVNAME_%d" % i); w32(c.LISTED + 0x2888 + 4 * i, c.ID if i == 7 else 0x200 + i)
-        w32(c.QUEUE, 0x10410, 0x10400, 12, 12, 0)                   # as the last call left it
+        w32(c.QUEUE, 0x10410, 0x10400, 12, 12, 0, 0, c.OTHER)                   # as the last call left it
         w32(c.DATA, 0x11435612, 0x70700, 0x70700, 0, 2)             # so that the first pictures go over its end
 
     def connect():
@@ -560,7 +562,10 @@ class Car:
     def hum(): Car.woken = True; soon_done.append((now + 700, Car.hum))      # there is always something else for it
     def answered(): Car.signalled = Car.locked = False; Car.waits = True
     def event(what): Car.todo.append(what); Car.woken = True
-    def menu(v): Car.waits = False; Car.event(lambda: Car.said(v))      # the menu's own call, with both signals
+    def menu(v):
+        """the menu's own call, with both signals; there is room for one in the queue"""
+        if u32(Car.QUEUE + 16): soon_done.append((now + 1, lambda: Car.menu(v))); return
+        Car.waits = False; w32(Car.QUEUE + 20, 0, v); Car.event(lambda: Car.said(v))
 
     def said(v):
         """notifyApplicationScreenStatus"""
@@ -568,12 +573,12 @@ class Car:
         if MODEL and not 0 <= v <= 4: return                                                            # it says "invalid number" and drops it
         if v != before:
             owner, popup = c.get(c.SCREEN + 0x1C), c.get(c.SCREEN + 0x58) == 3 and v == 5
-            if popup: pass
+            if MODEL: c.screen30(v)
+            elif popup: pass
             elif v in (2, 4, 6):
-                if MODEL and owner in (2, 3): c.never = False; c.put(c.SCREEN + 8, 1, 500, 500, 100, 0)               # 0x76210: the phone may take it if the user wants it
                 c.car_takes(0)
-            elif v in (0, 1): c.car_takes(1 if MODEL else 2)
-            elif v == 3 and owner != 3: c.mem[Car.ASK] = 1; c.never = False; MODEL and c.put(c.SCREEN + 8, 2, 0, 0, 0, 0)      # it gives the screen up
+            elif v in (0, 1): c.car_takes(2)
+            elif v == 3 and owner != 3: c.mem[Car.ASK] = 1; c.never = False      # it gives the screen up
             if not popup: c.put(c.SCREEN + 0x58, v)
             c.put(Car.STATUS, v)
         if not c.phone(): return
@@ -584,12 +589,37 @@ class Car:
             if not c.mem[Car.ASK_NOT] and c.get(Car.ASK_KIND) == 0: c.asked_phone.append(now); soon_done.append((now + 300, lambda: c.event(c.phone_takes)))
         if v != 3 or not c.mem[Car.STREAM]: c.mem[Car.ASK_NOT] = 0
 
+    def screen30(v):
+        """a 3.0's DiPOAppScreen::notifyApplicationScreenStatus, 0x300B8"""
+        c, owner, kind = Car, Car.get(Car.SCREEN + 0x1C), Car.get(Car.SCREEN + 8)      # 1 taken, 2 given up, 3 borrowed, 4 given back
+        c.mem[c.SCREEN + 0x50] = int(v == 1 and owner in (2, 3))
+        if v in (0, 1):
+            if owner == 2 or (owner == 0 and kind == 3): c.put(c.SCREEN + 8, 3, 500, 0, 0, 1000); c.car_takes(1)
+            elif owner == 3 or (owner == 0 and kind == 1): c.never = True; c.put(c.SCREEN + 8, 1, 500, 1000, 1000, 0); c.car_takes(1)
+        elif v == 3: owner < 2 and c.give_up()
+        elif owner == 2 or (owner == 1 and kind == 3): c.put(c.SCREEN + 8, 3, 500, 0, 0, 500); c.car_takes(0)
+        elif owner == 3 or (owner == 1 and kind == 1): c.never = False; c.put(c.SCREEN + 8, 1, 500, 500, 100, 0); c.car_takes(0)
+
+    def give_up():
+        c, kind = Car, Car.get(Car.SCREEN + 8)
+        if kind == 3: c.never = False; c.put(c.SCREEN + 8, 4, 0, 0, 0, 0); c.put(c.SCREEN + 0x1C, 0); soon_done.append((now + 40, lambda: c.event(c.phone_takes)))
+        elif kind == 1: c.never = False; c.put(c.SCREEN + 8, 2, 0, 0, 0, 0); c.put(c.SCREEN + 0x1C, 0); c.mem[Car.ASK] = 1
+
+    def call_ends():
+        """requestUnborrow, 0x31400: the sound of a call has ended, and no word of the menu is waited for"""
+        c = Car
+        if c.get(c.SCREEN + 0x1C) == 1 and c.mem[c.SCREEN + 0x50]: c.give_up()
+        c.mem[c.SCREEN + 0x50] = 0
+        if c.mem[Car.ASK] and not c.mem[Car.ASK_NOT]: c.mem[Car.ASK] = 0; soon_done.append((now + 40, lambda: c.event(c.phone_takes)))
+
+    def camera_known(): return Car.get(Car.STATUS) == 0 or (Car.get(Car.STATUS) == 3 and not Car.get(Car.INPUT + 0x38))      # or the app has noted "CarPlay" meanwhile
+
     def car_takes(owner): Car.put(Car.SCREEN + 0x1C, owner); Car.stop()
 
     def phone_takes():
         """notifyModesChanged: the phone has the screen"""
         c = Car
-        if not c.phone(): return
+        if not c.phone() or (MODEL and c.get(c.SCREEN + 0x1C) == 1): return                              # "Precondition is Force": lent, and nothing is done
         if c.never:                                                                                     # seen in a car: the phone says that the car has it
             if c.get(c.SCREEN + 0x1C) in (2, 3): c.put(c.SCREEN + 0x1C, 0); c.put(c.SCREEN + 8, 3, 500, 0, 0, 500)
             return
@@ -900,7 +930,7 @@ def cameratwice():
     connected(); live(); bad = []
     for ms in range(480, 580, 4):
         Car.menu(0); advance(300); Car.menu(Car.OTHER); advance(ms); Car.menu(0); n = len(Plane.opened); advance(400)
-        if Plane.place or len(Plane.opened) > n or Car.get(Car.STATUS) != 0: bad.append((ms, "beside the camera", Plane.place, Car.get(Car.STATUS)))
+        if Plane.place or len(Plane.opened) > n or not Car.camera_known(): bad.append((ms, "beside the camera", Plane.place, Car.get(Car.STATUS)))
         Car.menu(Car.OTHER)
         if not until(lambda: props["live"] == 2, 6000): bad.append((ms, "CarPlay does not come back", props["live"])); live()
     check("no picture is up beside it, and CarPlay always comes back by itself", not bad, bad)
@@ -913,8 +943,7 @@ def camerafirst():
                          ("asked", "after the phone is to be asked"), (3, "together with the app's word that CarPlay is on the screen")):
         press(2, 1); Car.unplug(); advance(1500); Car.connect(); Car.camera_at, n = moment, len(Plane.opened); advance(4000)
         check(when + ": no picture is opened beside the camera", Car.camera_at is None and len(Plane.opened) == n and Plane.place is None, (Car.camera_at, Plane.opened[n:], Plane.place))
-        if moment == Car.OTHER: check("that it is on is lost, so the app has stopped asking", props["live"] == -2, props); press(2, 1); advance(100)
-        else: check("DiPO.exe still knows that it is on", Car.get(Car.STATUS) == 0, Car.get(Car.STATUS))
+        check("that it is on is not lost", Car.camera_known() and props["live"] == 1, (Car.get(Car.STATUS), props))
         Car.menu(Car.OTHER); check("after it CarPlay comes", until(lambda: len(Plane.opened) == n + 1 and props["live"] == 2, 9000), props)
 
 
@@ -923,7 +952,7 @@ def camerarace():
     connected(); bad, noted = [], 0
     for ms in list(range(1200, 1700, 25)) + list(range(1290, 1310, 3)):
         press(2, 1); Car.unplug(); advance(1500); Car.connect(); advance(ms); Car.menu(0); n = len(Plane.opened); advance(1500)
-        knows = Car.get(Car.STATUS) == 0; noted += knows
+        knows = Car.camera_known(); noted += knows
         if Plane.place or len(Plane.opened) > n or not (knows or props["live"] == -2): bad.append((ms, Car.get(Car.STATUS), Plane.place, props["live"]))
         Car.menu(Car.OTHER)
         if knows and not until(lambda: props["live"] == 2, 6000): bad.append((ms, "CarPlay does not come back", props["live"]))
@@ -980,6 +1009,88 @@ def coveredever():
 def coveredcall():
     connected(); live(); advance(1000); Plane.covered = True; Car.menu(1); advance(70000); Plane.covered = False; Car.menu(Car.OTHER)
     check("a call of more than a minute: after it the filters show the picture again", until(lambda: props["live"] == 2, 9000) and props["under"] == 1 and len(Plane.opened) == 2, (props, Plane.opened))
+
+
+def reversing(name, first, wait):
+    """seen in a car: at the end of the camera the menu says "CarPlay", and the car's own CarPlay page came up and closed the app"""
+    connected(); live(); advance(2000)
+    for after in (3, Car.OTHER, 2, 3):
+        Plane.covered = HW; Car.menu(first); advance(wait); check(name + ": the picture is away", props["live"] == 2 - HW and Plane.place is None and not Car.stream, props)
+        n = len(Plane.opened); Plane.covered = False; Car.event(Car.call_ends); advance(300); Car.menu(after)
+        check("the menu says %d at its end: CarPlay is back by itself" % after, until(lambda: Car.stream and props["live"] == 2, 6000) and len(Plane.opened) == n + HW, (props, Car.says)); advance(3000)
+        check("the car's own page was not asked for", not Car.asked_menu and Car.stream and Car.get(Car.SCREEN + 0x1C) == 3 and Car.get(Car.STATUS) in (2, Car.OTHER) and tap(), (Car.asked_menu, Car.get(Car.STATUS)))
+
+
+def reverse(): reversing("the reversing camera", 0, 6000)
+def reverse_call(): reversing("a call", 1, 3000)
+def reverse_short(): reversing("a short look back", 0, 250)
+
+
+def reverse_twice():
+    """the camera again, at every moment around the one when CarPlay is asked for after it; and a call during it"""
+    connected(); live(); advance(1000); bad = []
+    for ms in list(range(0, 100, 10)) + list(range(470, 580, 8)):
+        Car.menu(0); advance(300); Car.menu(3); advance(ms); Car.menu(0); n = len(Plane.opened); advance(900)
+        if Plane.place or len(Plane.opened) > n or Car.stream: bad.append((ms, "beside the camera", Plane.place, props["live"]))
+        Car.menu(3)
+        if not until(lambda: Car.stream and props["live"] == 2, 9000) or Car.asked_menu: bad.append((ms, "not back", props["live"], len(Car.asked_menu))); break
+        advance(200)
+    check("no picture is up beside it, CarPlay always comes back, and the car's own page never", not bad, bad)
+    Car.menu(0); advance(2000); Car.menu(1); advance(2000); Car.menu(3); check("a call during the camera", until(lambda: Car.stream and props["live"] == 2, 6000) and not Car.asked_menu, props)
+
+
+def reverse_slow():
+    """the camera again right at its end, while DiPO.exe is busy and comes to that word late"""
+    connected(); live(); advance(1000); bad = []
+    for lag in (10, 45, 90, 150, 400):
+        for ms in range(0, 60, 8):
+            Car.menu(0); advance(300); Car.menu(3); advance(ms); Car.busy = now + lag; Car.menu(0); n = len(Plane.opened); advance(1600)
+            if Plane.place or len(Plane.opened) > n or Car.stream or not Car.camera_known(): bad.append((lag, ms, "beside the camera", Plane.place, Car.get(Car.STATUS)))
+            Car.menu(3)
+            if not until(lambda: props["live"] == 2, 9000) or Car.asked_menu: bad.append((lag, ms, "not back", props["live"], len(Car.asked_menu))); break
+            advance(100)
+    check("no picture beside the camera, and CarPlay comes back each time", not bad, bad)
+
+
+def reverse_thrice():
+    """twice in a row the camera is back right at its end, while DiPO.exe is busy"""
+    connected(); live(); advance(1000); bad = []
+    for lag in (10, 45, 90, 150):
+        for ms in range(0, 60, 8):
+            Car.menu(0); advance(300); n = len(Plane.opened)
+            for _ in 1, 2: Car.menu(3); advance(ms); Car.busy = now + lag; Car.menu(0); advance(900)
+            if Plane.place or len(Plane.opened) > n or Car.stream or not Car.camera_known(): bad.append((lag, ms, "beside the camera", Plane.place, Car.get(Car.STATUS)))
+            Car.menu(3)
+            if not until(lambda: props["live"] == 2, 9000) or Car.asked_menu: bad.append((lag, ms, "not back", props["live"], len(Car.asked_menu))); break
+            advance(100)
+    check("no picture beside the camera, and CarPlay comes back each time", not bad, bad)
+
+
+def reverse_given():
+    """DiPO.exe gives the screen up by itself while the camera is on (requestUnborrow(0))"""
+    connected(); live(); advance(1000); Car.menu(0); advance(1000); n = len(Plane.opened)
+    Car.put(Car.SCREEN + 0x1C, 0); advance(5000)
+    check("the camera is still on: nothing is asked and nothing is opened", len(Plane.opened) == n and Plane.place is None and not Car.stream and props["live"] == 1, (Plane.opened[n:], props))
+    Car.menu(Car.OTHER); check("after it CarPlay is back", until(lambda: props["live"] == 2, 6000), props)
+
+
+def reverse_lost():
+    """the menu's word is wiped out by the app's note, and what an app that was stopped during the camera leaves behind"""
+    connected(); live(); advance(1000); Car.menu(0); advance(1000)
+    w32(Car.QUEUE + 20, 0, Car.OTHER); Car.screen30(Car.OTHER); check("the screen is the car's, and nothing says so: CarPlay is back all the same", until(lambda: props["live"] == 2, 6000) and not Car.asked_menu, props); advance(1000); press(2, 1); advance(500)
+    Car.put(Car.STATUS, 3); Car.put(Car.SCREEN + 8, 1, 500, 1000, 1000, 0); Car.put(Car.SCREEN + 0x1C, 1); Car.put(Car.INPUT + 0x38, 0); n = len(Plane.opened); press(2, 1); advance(6000)
+    check("left behind by a run before: the camera may still be on, and nothing is asked", props["live"] == 1 and len(Plane.opened) == n and Car.get(Car.SCREEN + 0x1C) == 1, (props, Car.get(Car.SCREEN + 0x1C)))
+    Car.menu(3); check("at its end CarPlay comes", until(lambda: props["live"] == 2, 6000) and not Car.asked_menu, props)
+
+
+def reverse_end():
+    """what the menu said is noted again when the app goes meanwhile, or the iPhone does"""
+    connected(); live(); advance(1000)
+    Car.menu(0); advance(2000); press(2, 0); advance(1000); check("stopped during the camera", Car.get(Car.STATUS) == 0 and props["live"] == 0, (Car.get(Car.STATUS), props))
+    Car.menu(Car.OTHER); advance(500); press(2, 1); check("after it CarPlay comes", until(lambda: props["live"] == 2, 6000), props); advance(1000)
+    Car.menu(1); advance(2000); Car.unplug(); advance(1000); check("the iPhone is unplugged during a call", Car.get(Car.STATUS) == 1, Car.get(Car.STATUS)); Car.menu(Car.OTHER); advance(500)
+    Car.connect(); check("the next one comes by itself", until(lambda: props["live"] == 2, 9000), props); advance(1000)
+    Car.menu(0); advance(2000); end_it(); check("the app is closed during the camera", Car.get(Car.STATUS) == 0 and "exit 0" in the_log(), Car.get(Car.STATUS))
 
 
 def wish():
@@ -1105,7 +1216,7 @@ def race():
 
 def race2():
     connected(); menu_interrupts(lambda: press(2, 1)); advance(5000)
-    check("the camera comes just as the phone is to be allowed: its word stays, and CarPlay does not come over it", Car.get(Car.STATUS) == 0 and Car.get(Car.SCREEN + 0x1C) == 1 and not Car.asked_phone and props["live"] == 1, (Car.get(Car.STATUS), props))
+    check("the camera comes just as the phone is to be allowed: its word stays, and CarPlay does not come over it", Car.camera_known() and Car.get(Car.SCREEN + 0x1C) == 1 and not Car.asked_phone and props["live"] == 1, (Car.get(Car.STATUS), props))
     Car.menu(Car.OTHER); check("after it the picture comes", until(lambda: props["live"] == 2, 6000), props)
 
 
@@ -1141,7 +1252,7 @@ def menu():
         n, freed = len(Car.says), Decoder.freed; Car.menu(first)
         if HW: check(name + ": our picture is away at once, and the filters with it", until(lambda: Decoder.freed == freed + 1, 400) and Plane.place is None, Decoder.freed)
         advance(wait)
-        check(name + ": left alone", len(Car.says) == n and Car.get(Car.STATUS) == first, Car.says)
+        check(name + ": left alone", len(Car.says) == n and Car.get(Car.STATUS) == (3 if MODEL else first), (Car.says, Car.get(Car.STATUS)))      # on a 3.0 "CarPlay" is noted meanwhile
         Car.menu(Car.OTHER); given = len(Decoder.given); advance(4000)
         check("and after it the picture comes back", Car.says[n:] == [3] and len(Decoder.given) > given + 60 and Decoder.given[-1] in Car.sent[-3:], (Car.says[n:], len(Decoder.given) - given))
     Car.car_takes(0); advance(1500)
@@ -1359,5 +1470,5 @@ broken = [hex(a) for a, n in sizes.items() if bytes(uc.mem_read(a + n, 16)) != b
 check("no write behind a block of memory", not broken, broken)
 errors = [x for x in the_log().splitlines() if "ERROR" in x or " there is no " in x]
 if VERBOSE: print(the_log())
-check("no errors in the log but those expected", STORY in ("web", "hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "nokey", "notjoined", "stops", "falls", "camerafirst", "camerarace", "cameratwice", "covered", "taken_", "unseen", "coveredever", "coveredcall", "strange", "wish") or not errors, errors)
+check("no errors in the log but those expected", STORY in ("web", "hurt", "lag", "late", "slow", "race", "race2", "nolist", "broken", "silent", "busy", "nothing", "gone", "stale", "other", "closed", "refused", "nokey", "notjoined", "stops", "falls", "reverse_twice", "reverse_slow", "reverse_thrice", "camerafirst", "camerarace", "cameratwice", "covered", "taken_", "unseen", "coveredever", "coveredcall", "strange", "wish") or not errors, errors)
 sys.exit(1 if fails else 0)

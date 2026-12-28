@@ -21,6 +21,8 @@ by Salru13 and KxP for Android Auto+ (https://github.com/aaayd/SensusAndroidAuto
 by mazzarin, who found how CarPlay's pictures get onto that decoder, showed it in a car and allowed Lysview to use it:
 https://github.com/nis057489/Sensus-CarPlay-Core/pull/1, whose notice says that aaayd has permitted their use there under version 2.
 That a stream 748 wide needs a decoder that is told 960 was found by sls13n (OpenIHU, MIT).
+How the unit's own CarPlay page is kept away after the reversing camera or a call (view/carplay.c, lent_look and unheard) is by nis057489, from
+Sensus-CarPlay-Core (https://github.com/nis057489/Sensus-CarPlay-Core, GNU General Public License version 2), changed for the IHU 3.0.
 
 No vehicle software, CarPlay implementation or Qt libraries are included.
 

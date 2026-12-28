@@ -17,11 +17,13 @@ It has these tiles:
 > **Installing unofficial software can permanently damage your car's head unit.** This software is provided as is, with no
 > warranty. You use it entirely at your own risk, and the authors accept no responsibility for any damage.
 >
-> Its CarPlay and browser code has run in **one car** (an IHU 3.2). The Lysview package itself has not been tried in a car yet.
+> Its CarPlay and browser code has run in **one car with an IHU 3.2**, though not yet as this package.
 > On an **IHU 3.0** CarPlay in full view has run in one car for over two hours, decoded on the processor, which was too slow for some pictures.
-> The app now uses the car's own hardware decoder there. **That has not run in a car in Lysview yet**, only in an emulator, and in a
-> test app of mazzarin's in one car. The reversing camera uses the same layer of the screen, so **try it parked first**: put the car in
-> reverse with CarPlay on the screen, and once more while CarPlay starts. If the camera is late or covered, do not use the app while driving.
+> The app now uses the car's own hardware decoder there. That has run in one car for a quarter of an hour, with all
+> pictures decoded and 27 of about 21,300 not shown. After
+> the reversing camera the car's own CarPlay page came up and closed the app. **What is done against that has only run in an emulator yet.**
+> The reversing camera uses the same layer of the screen, so **try it parked first**: put the
+> car in reverse with CarPlay on the screen, and once more while CarPlay starts. If the camera is late or covered, do not use the app while driving.
 
 > [!IMPORTANT]
 > **This project is not affiliated with Volvo or Apple in any way**, and **no Volvo VBF files or firmware are included or will be
@@ -149,6 +151,7 @@ That one runs the part that uses the hardware decoder, against stand-ins for the
 
 * **mazzarin** ([Sensus-CarPlay-Core, pull request 1](https://github.com/nis057489/Sensus-CarPlay-Core/pull/1)): CarPlay on the hardware
   decoder of an IHU 3.0. They found out how to free the decoder from the car's own player and showed that it works in a car. Used here with their permission.
+* **nis057489** ([Sensus-CarPlay-Core](https://github.com/nis057489/Sensus-CarPlay-Core)): how CarPlay comes back after the reversing camera or a call, and not the car's own CarPlay page.
 * **Salru13** and **KxP** ([Android Auto+](https://github.com/aaayd/SensusAndroidAutoPlus)): the code that drives that decoder, which mazzarin's work builds on.
 * **aaayd** ([SPAppstore](https://github.com/aaayd/SPAppstore), SensusAuto and SensusMirror)
 * [OpenIHU](https://github.com/x119/OpenIHU)

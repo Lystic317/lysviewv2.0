@@ -332,6 +332,8 @@ int main(void)
   check("a second thread holds the renderer lock", holder && WaitForSingleObject(pm_held, 1000) == 0);
   calls[0] = 0;
   check("a busy renderer lock is not touched", !hide() && !strstr(calls, "hide 1;") && !strstr(calls, "disp 0;") && on);
+  I.fed = up_fed + SILENT_FED; up_at = GetTickCount() - SILENT_MS - 1000; Sleep(300);      /* seen in a car: the camera comes minutes after the picture did */
+  check("a picture that is being taken away is not taken for a silent decoder", graph30_state() == G30_READY);
   SetEvent(pm_release);
   if (holder) WaitForSingleObject(holder, INFINITE);
   CloseHandle(holder); CloseHandle(pm_held); CloseHandle(pm_release);
